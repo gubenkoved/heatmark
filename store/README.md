@@ -24,7 +24,7 @@ and why it asks for each permission.
 The summary is the `description` in [`extension/manifest.json`](../extension/manifest.json)
 (132 characters at most).
 
-### Description for 1.3.0
+### Description for 1.3.1
 
 Understand your bookmarks.
 

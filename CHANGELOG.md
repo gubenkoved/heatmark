@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.1 — 2026-12-01
+
+- After archiving, deleting or moving the row under the cursor, the cursor stays in place: on the
+  next row, or the one above when the last row went. It no longer jumps back to the top.
+- A computer that hasn't archived anything yet now recognizes the Archive folder made on another
+  synced computer: synced archives are logged as archived and show in the Archive view.
+
 ## 1.3.0 — 2026-12-01
 
 - Reorder bookmarks and folders: drag rows between rows (also across folders, and in the
