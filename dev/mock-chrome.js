@@ -62,11 +62,19 @@
       bookmarks.onCreated._fire(n.id, strip(n));
       return strip(n);
     },
+    // Like Chrome: `index` means "insert before the item now at that index", also inside one
+    // folder, so a move to an item's own index or the next one changes nothing and fires no event.
     async move(id, { parentId, index }) {
       const m = map(); const n = need(m, id); const old = need(m, n.parentId); const p = need(m, parentId ?? n.parentId);
+      for (let a = p; a; a = m.get(a.parentId)) if (a === n) throw new Error("Can't move a folder to itself or its descendant.");
       const oldIndex = old.children.indexOf(n);
+      let i = index ?? p.children.length;
+      if (i < 0 || i > p.children.length) throw new Error('Index out of bounds.');
+      if (old === p) {
+        if (i === oldIndex || i === oldIndex + 1) return strip(n);
+        if (i > oldIndex) i--;
+      }
       old.children.splice(oldIndex, 1); reindex(old);
-      const i = Math.min(index ?? p.children.length, p.children.length);
       p.children.splice(i, 0, n); reindex(p); saveTree();
       bookmarks.onMoved._fire(id, { parentId: p.id, index: i, oldParentId: old.id, oldIndex });
       return strip(n);

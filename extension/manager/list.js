@@ -16,7 +16,7 @@ const METRIC = {
   added: (r) => (r.e ? r.e.added : r.f.node.dateAdded) || 0,
 };
 
-function cmpRows(sort) {
+export function cmpRows(sort) {
   if (sort.key === 'dup') {
     return (a, b) => (S.m.dupKey.get(a.id) || '').localeCompare(S.m.dupKey.get(b.id) || '') || METRIC.added(a) - METRIC.added(b);
   }
@@ -28,9 +28,9 @@ function cmpRows(sort) {
   };
 }
 
-const entryRow = (e, depth = 0) => ({ id: e.node.id, e, depth });
+export const entryRow = (e, depth = 0) => ({ id: e.node.id, e, depth });
 
-const folderRow = (f, depth = 0, open = false) => ({ id: f.node.id, f, folder: true, depth, open });
+export const folderRow = (f, depth = 0, open = false) => ({ id: f.node.id, f, folder: true, depth, open });
 
 function treeRows(node) {
   const m = S.m;
@@ -145,7 +145,7 @@ export function renderSide() {
   if (!S.sideClosed.has('shelves')) {
     m.shelves.forEach((s, i) => {
       const k = `shelf:${s.id}`;
-      html += `<a class="sb-i${on(k)}" href="#${k}" data-drop="${k}" data-shelf="${s.id}"><span class="ico-shelf"></span><span class="sb-t">${esc(s.name)}</span>`
+      html += `<a class="sb-i${on(k)}" href="#${k}" data-drop="${k}" data-shelf="${s.id}" draggable="true"><span class="ico-shelf"></span><span class="sb-t">${esc(s.name)}</span>`
         + `${s.scope === 'shared' ? '<span class="sb-shared" title="Shared through Chrome Sync">shared</span>' : ''}`
         + `${s.id === m.defaultShelf ? '<span class="sb-def" title="Default shelf: P pins here">P</span>' : ''}`
         + `${i < 9 ? `<span class="sb-key">${i + 1}</span>` : ''}<span class="sb-n">${s.items.length || ''}</span></a>`;
@@ -177,7 +177,7 @@ export function renderSide() {
         const subs = (c.children || []).some((x) => !x.url);
         const open = depth === 0 ? !S.sideClosed.has(c.id) : S.sideOpen.has(c.id);
         const k = `folder:${c.id}`;
-        html += `<a class="sb-i sb-f${on(k)}" href="#${k}" data-drop="${k}" style="--d:${depth}">`
+        html += `<a class="sb-i sb-f${on(k)}" href="#${k}" data-drop="${k}" draggable="${f.depth >= 2}" style="--d:${depth}">`
           + `<span class="chev${subs ? (open ? ' open' : '') : ' none'}" data-stog="${c.id}"></span>`
           + `<span class="sb-t">${esc(c.title || '(untitled)')}</span>`
           + `${f.agg.v30 ? `<span class="sb-heat" style="--h:${Math.min(1, Math.log2(1 + f.agg.v30) / 7).toFixed(2)}" data-tip="${plural(f.agg.v30, 'visit')} in 30 days"></span>` : ''}`
@@ -204,6 +204,8 @@ export function renderHead() {
       parts.push(`<a href="#folder:${id}">${esc(n.title || '(untitled)')}</a>`);
     }
     crumbs = parts.join('<span class="sep">/</span>');
+    actions = `<span class="cr-acts"><button class="ghost sm" data-act="folder-new" type="button" data-tip="New bookmark or folder${f.depth === 0 ? ', in Other bookmarks' : ' here'}">+ New</button></span>`
+      + (S.mode === 'tree' && S.sort.key === 'manual' && f.agg.count ? '<span class="cr-hint">drag rows or Alt ↑↓ to reorder</span>' : '');
   } else if (r.kind === 'shelf') {
     const s = m.shelves.find((x) => x.id === r.id);
     crumbs = s ? `<span class="cr-t">${esc(s.name)}</span>` : 'Shelf not found';
@@ -221,7 +223,9 @@ export function renderHead() {
     }
   } else if (r.kind === 'view') {
     const v = VIEWS[r.id];
-    crumbs = `<span class="cr-t">${v.name}</span><span class="cr-hint">${esc(v.hint)}</span>`;
+    crumbs = `<span class="cr-t">${v.name}</span>`
+      + (r.id === 'dups' && S.rows.length ? '<span class="cr-acts"><button class="ghost sm" data-act="dedupe" type="button" data-tip="Keep one bookmark per address, among the selected rows or all of them">Remove extra copies…</button></span>' : '')
+      + `<span class="cr-hint">${esc(v.hint)}</span>`;
   } else {
     crumbs = `<span class="cr-t">Activity &amp; log</span><span class="cr-hint">visits from Chrome history, every bookmark change</span>`;
   }
@@ -261,6 +265,7 @@ function rowHTML(r, i, mode) {
   if (r.folder) cls.push('is-folder');
   if (S.selected.has(r.id)) cls.push('sel');
   if (S.cursor === r.id) cls.push('cur');
+  if (S.clip?.cut && S.clip.ids.has(r.id)) cls.push('cut');
   const parts = r.e ? r.e.path : r.f.path.slice(0, -1);
   const path = mode === 'flat' ? `<span class="c-path" title="${esc(parts.join(' / '))}">${esc(shortPath(parts))}</span>` : '';
   const spark = (days, any) => (noSpark() ? '' : `<span class="c-spark">${any ? sparkSVG(days) : ''}</span>`);
@@ -319,6 +324,7 @@ export function syncRowClasses() {
     const r = S.rows[+i];
     el.classList.toggle('cur', r.id === S.cursor);
     el.classList.toggle('sel', S.selected.has(r.id));
+    el.classList.toggle('cut', !!S.clip?.cut && S.clip.ids.has(r.id));
   }
 }
 

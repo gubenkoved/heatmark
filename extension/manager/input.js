@@ -3,10 +3,11 @@
 import { atPointer, below, openMenu } from '../lib/menu.js';
 import { QUERY_HELP, parseQuery } from '../lib/query.js';
 import { attachScrollbar } from '../lib/scrollbars.js';
-import { moveShelf, setDefaultShelf, setShelfItems } from '../lib/store.js';
-import { debounce, esc, lsSet, openLink, toast } from '../lib/ui.js';
+import { moveShelf, pinPage, setDefaultShelf } from '../lib/store.js';
+import { debounce, esc, lsSet, openLink, plural, toast } from '../lib/ui.js';
 import { pal } from '../manager.js';
 import { renderActivity, renderTimeline } from './activity.js';
+import { addLinks, clearCut, clipSet, opPaste, parseLinks } from './clip.js';
 import { curRow, renderDetail, targets } from './detail.js';
 import {
   render, renderHead, renderList, renderSide, renderStatus, rowEl,
@@ -14,11 +15,12 @@ import {
 } from './list.js';
 import { entryMenu, folderMenu, listMenu, shelfMenu, showRowMenu } from './menus.js';
 import {
-  changeShelfStorage, newShelf, opArchive, opDelete, opMove, opPin, opUnarchive,
-  openEntries, pickFolder, pickShelf, removeShelf, renameShelfInline, restoreFromLog,
-  reveal,
+  changeShelfStorage, newBookmark, newFolder, newShelf, opArchive, opDedupe, opDelete, opEdit, opMove,
+  opPin, opPlace, opShelfOrder, opShift, opUnarchive, openEntries, pickFolder, pickShelf, removeShelf,
+  renameShelfInline, restoreFromLog, reveal,
 } from './ops.js';
 import { $, E, S, go, parseRoute, routeKey, syncNow, withBusy } from './state.js';
+import { undoLast } from './undo.js';
 
 window.addEventListener('hashchange', () => {
   const r = parseRoute();
@@ -48,7 +50,9 @@ function renderHelp() {
     ['A', 'Archive / unarchive'],
     ['Del · Backspace', 'Delete (undo in the toast)'],
     ['E · F2', 'Rename'],
-    ['Alt ↑ ↓', 'Reorder inside a shelf'],
+    ['Alt ↑ ↓', 'Reorder inside a folder or a shelf'],
+    ['Ctrl C · X · V', 'Copy, cut, paste into a folder; pastes copied links too'],
+    ['Ctrl Z', 'Undo the last change'],
     ['1 – 9', 'Go to shelf'],
     ['G A · G L', 'Go to All bookmarks / Activity & log'],
     ['/', 'Filter the list'],
@@ -57,7 +61,7 @@ function renderHelp() {
   E.help.innerHTML = `<div class="help-box"><div class="help-scroll" data-scroll><div class="help-cols"><div><h3>Keyboard</h3><dl>${keys.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></div>`
     + `<div><h3>Filter syntax</h3><dl>${QUERY_HELP.map(([k, v]) => `<dt><code>${esc(k)}</code></dt><dd>${esc(v)}</dd>`).join('')}</dl>`
     + `<p class="help-p">Words match title, URL and folder. Combine freely: <code>in:work visited:&gt;6mo -is:pinned</code></p>`
-    + `<h3>Drag &amp; drop</h3><p class="help-p">Drag rows onto a shelf to pin, onto a folder to move, or within a shelf to reorder. Dragging a link out to the tab strip opens it.</p></div></div>`
+    + `<h3>Drag &amp; drop</h3><p class="help-p">Drag rows between rows to reorder them or to move them to that spot, onto a folder to move them into it, onto a shelf to pin. Shelves and the folders in the sidebar drag the same way. Drop a link from a page or the address bar to bookmark it. Dragging a link out to the tab strip opens it.</p></div></div>`
     + `<p class="help-close"><kbd>Esc</kbd> to close</p></div></div>`;
   attachScrollbar(E.help.querySelector('.help-scroll'));
 }
@@ -172,6 +176,13 @@ E.crumbs.addEventListener('click', (ev) => {
   const id = S.route.id;
   const s = S.m.shelves.find((x) => x.id === id);
   switch (b.dataset.act) {
+    case 'folder-new':
+      openMenu([
+        { label: 'New bookmark…', run: () => newBookmark(id) },
+        { label: 'New folder…', run: () => newFolder(id) },
+      ], below(b));
+      break;
+    case 'dedupe': opDedupe(S.selected.size > 1 ? [...S.selected] : S.rows.map((r) => r.id)); break;
     case 'shelf-default': withBusy(() => setDefaultShelf(id)); break;
     case 'shelf-storage': changeShelfStorage(id); break;
     case 'shelf-rename': renameShelfInline(id); break;
@@ -209,7 +220,7 @@ E.detail.addEventListener('change', (ev) => {
   const field = inp.dataset.edit;
   const value = inp.value.trim();
   if (field === 'url' && !/^[a-z][\w+.-]*:/i.test(value)) { toast('That does not look like a URL'); return; }
-  withBusy(() => chrome.bookmarks.update(id, { [field]: value }));
+  opEdit(id, { [field]: value });
 });
 
 E.detail.addEventListener('keydown', (ev) => {
@@ -303,7 +314,16 @@ document.addEventListener('keydown', (ev) => {
     if (s) go(`shelf:${s.id}`);
     return;
   }
+  if (mod && !ev.shiftKey && !ev.altKey && k === 'z') { ev.preventDefault(); undoLast(); return; }
   if (S.route.kind === 'activity') return;
+  if (mod && !ev.shiftKey && !ev.altKey && (k === 'c' || k === 'x')) {
+    // text selected in the detail pane is what Ctrl+C means there
+    if (String(getSelection()) || !targets().length) return;
+    ev.preventDefault();
+    clipSet(targets(), k === 'x');
+    return;
+  }
+  if (mod && k === 'v') return; // the paste event below carries the clipboard
 
   const i = S.rowIndex.get(S.cursor) ?? -1;
   const r = S.rows[i];
@@ -313,14 +333,15 @@ document.addEventListener('keydown', (ev) => {
     setCursor(S.rows[j].id, { extend: ev.shiftKey });
   };
 
-  if (ev.altKey && (k === 'ArrowUp' || k === 'ArrowDown') && S.route.kind === 'shelf' && S.sort.key === 'manual' && r) {
+  if (ev.altKey && (k === 'ArrowUp' || k === 'ArrowDown') && S.sort.key === 'manual' && r && (S.route.kind === 'shelf' || S.mode === 'tree')) {
     ev.preventDefault();
+    if (S.route.kind !== 'shelf') { opShift(targets(), k === 'ArrowUp' ? 'up' : 'down'); return; }
     const shelf = S.m.shelves.find((s) => s.id === S.route.id);
     const items = [...shelf.items];
     const a = items.indexOf(r.id), b = a + (k === 'ArrowUp' ? -1 : 1);
     if (a < 0 || b < 0 || b >= items.length) return;
     [items[a], items[b]] = [items[b], items[a]];
-    withBusy(() => setShelfItems(shelf.id, items));
+    opShelfOrder(shelf.id, items);
     return;
   }
 
@@ -355,7 +376,7 @@ document.addEventListener('keydown', (ev) => {
       else go(`folder:${r.id}`);
       break;
     case ' ': case 'x':
-      if (r) { ev.preventDefault(); setCursor(r.id, { toggle: true }); }
+      if (r && !mod) { ev.preventDefault(); setCursor(r.id, { toggle: true }); }
       break;
     case 'a':
       if (mod) { ev.preventDefault(); S.selected = new Set(S.rows.map((x) => x.id)); syncRowClasses(); renderDetail(); renderStatus(); break; }
@@ -386,80 +407,189 @@ document.addEventListener('keydown', (ev) => {
     }
     case 'Escape':
       if (document.body.matches('.show-side, .show-detail')) { togglePanel('show-side', false); togglePanel('show-detail', false); }
+      else if (clearCut()) break;
       else if (S.selected.size) { S.selected.clear(); syncRowClasses(); renderDetail(); renderStatus(); }
       else if (S.q) { E.filter.value = ''; E.filter.dispatchEvent(new Event('input')); }
       break;
   }
 });
 
-// drag & drop: rows → shelves (pin), folders (move), shelf rows (reorder); links → tab strip
-let dragIds = null;
+// Ctrl+V: what was cut or copied here, or the links in the system clipboard's text.
+document.addEventListener('paste', (ev) => {
+  if (ev.target.closest?.('input, textarea') || pal.isOpen() || !E.help.hidden || S.route.kind === 'activity') return;
+  if (document.querySelector('dialog[open]')) return;
+  ev.preventDefault();
+  opPaste(ev.clipboardData?.getData('text/plain') ?? '');
+});
+
+// drag & drop
+//   rows, sidebar folders → between rows of the tree or between sidebar folders (reorder, or
+//                           move to that spot), a folder (move into it), a shelf (pin),
+//                           between a shelf's rows (reorder its pins); links → tab strip
+//   shelves               → between shelves of the same kind (reorder)
+//   links from outside    → a folder or a spot in the tree (bookmark), a shelf (bookmark and pin)
+const OURS = 'application/x-heatmark'; // marks a drag that started in this page
+const OUTSIDE = { kind: 'links' };
+let drag = null; // { kind: 'items', ids } | { kind: 'shelf', id }
+
+const dragOf = (ev) => {
+  const types = ev.dataTransfer?.types || [];
+  return types.includes(OURS) ? drag : types.includes('text/uri-list') ? OUTSIDE : null;
+};
+
+const clearDrop = () => document.querySelectorAll('.drop-into, .drop-before, .drop-after')
+  .forEach((n) => n.classList.remove('drop-into', 'drop-before', 'drop-after'));
 
 E.list.addEventListener('dragstart', (ev) => {
   const el = ev.target.closest('.row');
   if (!el) return;
   const r = S.rows[+el.dataset.i];
-  dragIds = S.selected.has(r.id) ? [...S.selected] : [r.id];
+  drag = { kind: 'items', ids: S.selected.has(r.id) ? [...S.selected] : [r.id] };
   ev.dataTransfer.effectAllowed = 'copyMove';
   if (r.e) {
     ev.dataTransfer.setData('text/uri-list', r.e.node.url);
     ev.dataTransfer.setData('text/plain', r.e.node.url);
   } else ev.dataTransfer.setData('text/plain', r.f.node.title);
+  ev.dataTransfer.setData(OURS, '1');
+  el.classList.add('dragging');
+});
+
+E.side.addEventListener('dragstart', (ev) => {
+  const el = ev.target.closest('.sb-i');
+  if (el?.dataset.shelf) drag = { kind: 'shelf', id: el.dataset.shelf };
+  else if (el?.matches('.sb-f[draggable="true"]')) drag = { kind: 'items', ids: [el.dataset.drop.split(':')[1]] };
+  else return; // views and the permanent folders: the browser's own link drag
+  ev.dataTransfer.effectAllowed = 'move';
+  ev.dataTransfer.setData(OURS, '1');
   el.classList.add('dragging');
 });
 
 document.addEventListener('dragend', () => {
-  dragIds = null;
-  document.querySelectorAll('.dragging, .drop-into, .drop-before, .drop-after').forEach((n) => n.classList.remove('dragging', 'drop-into', 'drop-before', 'drop-after'));
+  drag = null;
+  clearDrop();
+  document.querySelectorAll('.dragging').forEach((n) => n.classList.remove('dragging'));
 });
 
-function dropTarget(ev) {
+// What the pointer is over: { el, kind, id, where: 'into' | 'before' | 'after' }.
+function dropTarget(ev, d) {
+  const m = S.m;
+  // A folder takes a drop in its middle and a line at its edges; other rows are two halves.
+  const edge = (el, isFolder) => {
+    const rc = el.getBoundingClientRect();
+    const t = (ev.clientY - rc.top) / rc.height;
+    return isFolder ? (t < 0.25 ? 'before' : t > 0.75 ? 'after' : 'into') : t > 0.5 ? 'after' : 'before';
+  };
   const sb = ev.target.closest('[data-drop]');
-  if (sb) return { el: sb, kind: sb.dataset.drop.split(':')[0], id: sb.dataset.drop.split(':')[1] };
+  if (sb) {
+    const [kind, id] = sb.dataset.drop.split(':');
+    if (d.kind === 'shelf') {
+      const from = m.shelves.find((s) => s.id === d.id), to = m.shelves.find((s) => s.id === id);
+      return kind === 'shelf' && from && to && from !== to && from.scope === to.scope ? { el: sb, kind: 'shelf-order', id, where: edge(sb, false) } : null;
+    }
+    if (kind === 'shelf') return { el: sb, kind: 'shelf', id, where: 'into' };
+    const f = m.idx.folderById.get(id);
+    return { el: sb, kind: 'node', id, where: f.depth >= 2 ? edge(sb, true) : 'into', open: !!sb.querySelector('.chev.open') };
+  }
+  if (d.kind === 'shelf') return null;
   const row = ev.target.closest('.row');
-  if (!row) return null;
+  const ordered = S.mode === 'tree' && S.sort.key === 'manual';
+  if (!row) {
+    // below the last row: the end of the folder on screen
+    const f = S.route.kind === 'folder' && ev.target.closest('#list') && m.idx.folderById.get(S.route.id);
+    return f && f.depth >= 1 ? { el: E.list, kind: 'node', id: f.node.id, where: 'into', end: ordered } : null;
+  }
   const r = S.rows[+row.dataset.i];
-  if (S.route.kind === 'shelf' && S.sort.key === 'manual' && r.e) return { el: row, kind: 'reorder', id: r.id };
-  if (r.folder) return { el: row, kind: 'folder', id: r.id };
-  return null;
+  if (S.route.kind === 'shelf') {
+    return d.kind === 'items' && S.sort.key === 'manual' && r.e ? { el: row, kind: 'reorder', id: r.id, where: edge(row, false) } : null;
+  }
+  if (r.folder) return { el: row, kind: 'node', id: r.id, where: ordered && r.f.depth >= 2 ? edge(row, true) : 'into', open: r.open };
+  return ordered ? { el: row, kind: 'node', id: r.id, where: edge(row, false) } : null;
+}
+
+// The folder a drop on a bookmark or folder goes to, and the sibling it lands before.
+function spotFor(t) {
+  const byId = S.m.idx.byId, n = byId.get(t.id);
+  if (t.where === 'into') return { parentId: n.id, beforeId: null, append: !t.end };
+  // the line under an open folder sits above its first child
+  if (t.where === 'after' && t.open && n.children?.length) return { parentId: n.id, beforeId: n.children[0].id };
+  const kids = byId.get(n.parentId).children;
+  return { parentId: n.parentId, beforeId: t.where === 'before' ? n.id : kids[kids.findIndex((c) => c.id === n.id) + 1]?.id ?? null };
+}
+
+function canDrop(d, t) {
+  if (d.kind !== 'items') return true;
+  if (d.ids.includes(t.id)) return false;
+  if (t.kind !== 'node') return true;
+  // not into, or next to something inside, a folder that is being dragged
+  const { parentId } = spotFor(t);
+  const above = S.m.idx.folderById.get(parentId).ancestors;
+  return !d.ids.some((id) => id === parentId || above.includes(id));
+}
+
+function dropLinks(data, t) {
+  const links = parseLinks(data.getData('text/uri-list').replace(/^#.*$/gm, ''), data.getData('text/html'));
+  if (!links.length) return;
+  if (t.kind === 'shelf') {
+    const shelf = S.m.shelves.find((s) => s.id === t.id);
+    withBusy(async () => {
+      for (const link of links) await pinPage(link, t.id);
+      toast(`Pinned ${plural(links.length, 'link')} to ${shelf?.name || 'the shelf'}`);
+    });
+    return;
+  }
+  const { parentId, beforeId } = spotFor(t);
+  addLinks(links, parentId, beforeId);
 }
 
 for (const zone of [E.side, E.list]) {
   zone.addEventListener('dragover', (ev) => {
-    if (!dragIds) return;
-    const t = dropTarget(ev);
-    document.querySelectorAll('.drop-into, .drop-before, .drop-after').forEach((n) => n.classList.remove('drop-into', 'drop-before', 'drop-after'));
-    if (!t || dragIds.includes(t.id)) return;
+    const d = dragOf(ev);
+    if (!d) return;
+    clearDrop();
+    const t = dropTarget(ev, d);
+    if (!t || !canDrop(d, t)) return;
     ev.preventDefault();
-    if (t.kind === 'reorder') {
-      const rc = t.el.getBoundingClientRect();
-      t.el.classList.add(ev.clientY > rc.top + rc.height / 2 ? 'drop-after' : 'drop-before');
-    } else t.el.classList.add('drop-into');
+    t.el.classList.add(`drop-${t.where}`);
   });
+  zone.addEventListener('dragleave', (ev) => { if (!zone.contains(ev.relatedTarget)) clearDrop(); });
   zone.addEventListener('drop', (ev) => {
-    if (!dragIds) return;
-    const t = dropTarget(ev);
-    if (!t) return;
+    const d = dragOf(ev);
+    if (!d) return;
+    const t = dropTarget(ev, d);
+    clearDrop();
+    if (!t || !canDrop(d, t)) return;
     ev.preventDefault();
-    const ids = dragIds;
-    const after = t.el.classList.contains('drop-after');
-    if (t.kind === 'shelf') {
-      const links = ids.filter((id) => S.m.idx.entryById.has(id));
+    if (d.kind === 'links') { dropLinks(ev.dataTransfer, t); return; }
+    if (t.kind === 'shelf-order') {
+      const from = S.m.shelves.findIndex((s) => s.id === d.id);
+      let to = S.m.shelves.findIndex((s) => s.id === t.id) + (t.where === 'after' ? 1 : 0);
+      if (from < to) to--;
+      if (to !== from) withBusy(() => moveShelf(d.id, to - from));
+    } else if (t.kind === 'shelf') {
+      const links = d.ids.filter((id) => S.m.idx.entryById.has(id));
       const shelf = S.m.shelves.find((s) => s.id === t.id);
       const missing = links.filter((id) => !shelf.items.includes(id));
       if (missing.length) opPin(missing, t.id);
-    } else if (t.kind === 'folder') opMove(ids, t.id);
-    else if (t.kind === 'reorder') {
+    } else if (t.kind === 'reorder') {
       const shelf = S.m.shelves.find((s) => s.id === S.route.id);
-      const moving = shelf.items.filter((id) => ids.includes(id));
-      const rest = shelf.items.filter((id) => !ids.includes(id));
-      let at = rest.indexOf(t.id);
-      if (after) at++;
-      rest.splice(at, 0, ...moving);
-      withBusy(() => setShelfItems(shelf.id, rest));
+      const moving = shelf.items.filter((id) => d.ids.includes(id));
+      const rest = shelf.items.filter((id) => !d.ids.includes(id));
+      rest.splice(rest.indexOf(t.id) + (t.where === 'after' ? 1 : 0), 0, ...moving);
+      opShelfOrder(shelf.id, rest);
+    } else {
+      const spot = spotFor(t);
+      if (spot.append) opMove(d.ids, spot.parentId);
+      else opPlace(d.ids, spot.parentId, spot.beforeId);
     }
   });
 }
+
+// A link dropped anywhere else would take this tab away from the manager.
+document.addEventListener('dragover', (ev) => {
+  if (ev.defaultPrevented || ev.target.closest?.('input, textarea') || !dragOf(ev)) return;
+  ev.preventDefault();
+  ev.dataTransfer.dropEffect = 'none';
+});
 
 // context menus everywhere; the browser's own menu only inside text fields
 document.addEventListener('contextmenu', (ev) => {

@@ -1,6 +1,6 @@
 # Privacy policy — Heatmark
 
-_Last updated: 2026-11-13_
+_Last updated: 2026-12-01_
 
 Heatmark is a Chrome extension for organizing your bookmarks. It has no server, makes
 no direct network requests, and contains no analytics, tracking or advertising code. If you
@@ -12,7 +12,8 @@ choose Shared shelves, Chrome handles their sync through your Google account.
 | --- | --- | --- |
 | **Bookmarks** (titles, URLs, folders, dates) | To show, search, organize, archive and delete them at your request. | Read and changed through Chrome's bookmarks API. Changes sync to your other devices through Chrome Sync, exactly as edits made in Chrome itself would. |
 | **Browsing history** | To show how often and how recently you visit each bookmarked page. | Read on your device. Only daily visit counts and the last visit time for bookmarked pages are kept; the rest of your history is never stored. |
-| **Current tab's address and title** | When you open the toolbar popup, to offer "Pin this page" for the page you are on. | Used only inside the popup. Nothing is stored unless you choose "Pin this page", which bookmarks the page if needed and pins it. |
+| **Current tab's address and title** | When you open the toolbar popup, to offer "Pin this page" and "Bookmark this page in a folder" for the page you are on. | Used only inside the popup. Nothing is stored unless you choose one of them: the first bookmarks the page if needed and pins it, the second bookmarks it in the folder you pick. |
+| **Text you paste and links you drop** | Only when you press Ctrl+V in the manager or drop a link on it. | Lines that are web addresses become bookmarks, where you pasted or dropped them; everything else is ignored. Copying in the manager puts the addresses of the selected bookmarks on your clipboard. |
 | **Site icons** | To show favicons next to bookmarks. | Served by Chrome from its local icon cache. |
 | **A file you choose to import** | Only when you use **Import JSON**. | Read once and merged into the extension's storage. |
 

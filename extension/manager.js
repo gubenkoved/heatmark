@@ -13,9 +13,11 @@ import { openSettings } from './manager/settings.js';
 import { renderSync } from './manager/list.js';
 import { entryMenu, folderMenu } from './manager/menus.js';
 import {
-  collapseAll, deleteAllStoredData, expandAll, exportJSON, importJSON, newFolder, newShelf, reveal,
+  collapseAll, deleteAllStoredData, expandAll, exportJSON, importJSON, newBookmark, newFolder, newShelf,
+  opDedupe, pickSort, reveal,
 } from './manager/ops.js';
 import { E, S, VIEWS, go, load, reload, reloadActivity, syncNow, withBusy } from './manager/state.js';
+import { undoLast } from './manager/undo.js';
 
 installFaviconFallback();
 installTooltips();
@@ -30,6 +32,7 @@ export const pal = createPalette({
     commands: () => {
       const m = S.m;
       const goCmd = (name, nav, hint = '') => ({ name, hint, run: () => go(nav) });
+      const here = S.route.kind === 'folder' ? m.idx.folderById.get(S.route.id) : null;
       return [
         goCmd('Go to All bookmarks', `folder:${m.idx.root.id}`, 'G A'),
         goCmd('Go to Activity & log', 'activity', 'G L'),
@@ -37,7 +40,11 @@ export const pal = createPalette({
         ...m.shelves.map((s, i) => goCmd(`Go to shelf: ${s.name}`, `shelf:${s.id}`, i < 9 ? String(i + 1) : '')),
         { name: 'New shelf…', run: () => newShelf() },
         { name: 'Sync history now', hint: 'pull visits from Chrome history', run: () => syncNow() },
-        { name: 'New folder…', run: () => newFolder(S.route.kind === 'folder' ? S.route.id : null) },
+        { name: 'New bookmark…', hint: here?.depth >= 1 ? `in ${here.node.title}` : 'in Other bookmarks', run: () => newBookmark(here?.node.id) },
+        { name: 'New folder…', hint: here?.depth >= 1 ? `in ${here.node.title}` : 'in Other bookmarks', run: () => newFolder(here?.node.id) },
+        ...(here?.depth >= 1 && here.childCount > 1 ? [{ name: 'Sort this folder…', hint: 'by name, visits or date', run: () => pickSort(here.node.id) }] : []),
+        { name: 'Remove duplicate bookmarks…', hint: 'keep one per address', run: () => opDedupe(m.idx.urls.filter((e) => !e.inArchive).map((e) => e.node.id)) },
+        { name: 'Undo', hint: 'Ctrl Z', run: undoLast },
         { name: 'Expand all folders', run: expandAll },
         { name: 'Collapse all folders', run: collapseAll },
         { name: 'Export JSON', hint: 'log, activity, shelves, bookmarks', run: exportJSON },

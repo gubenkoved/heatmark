@@ -4,8 +4,9 @@
 //   search  — empty query: shelves, then recently visited; typing: fuzzy over bookmarks
 //             (title, URL, folder) ranked by match quality + usage; also folders and commands.
 //             A leading ">" searches commands only.
-//   folder  — pick a destination folder (move)
+//   folder  — pick a destination folder (move); with `newFolderIn`, also create one from the query
 //   shelf   — pick a shelf (pin to…), or create one from the query
+//   pick    — choose one of the given `choices` ({ name, hint, run })
 
 import { fuzzy, highlight } from './fuzzy.js';
 import { usageBoost } from './model.js';
@@ -59,7 +60,7 @@ export function createPalette({ inline = false, actions }) {
   const el = h('div', { class: inline ? 'pal pal-inline' : 'pal pal-overlay', hidden: !inline }, box);
   attachScrollbar(list);
 
-  const S = { mode: 'search', items: [], sel: 0, onPick: null, allowNew: true, open: inline };
+  const S = { mode: 'search', items: [], sel: 0, onPick: null, allowNew: true, newIn: null, choices: [], open: inline };
 
   function bmItem(e, m, tpos, upos) {
     const pins = m.pinnedIn.get(e.node.id);
@@ -94,7 +95,17 @@ export function createPalette({ inline = false, actions }) {
     const sections = [];
 
     if (S.mode === 'folder') {
-      sections.push({ title: q ? 'Folders' : 'All folders', items: searchFolders(m, q, 200).filter((r) => !r.f.isRoot || r.f.depth === 1).map(folderItem) });
+      const items = searchFolders(m, q, 200).filter((r) => !r.f.isRoot || r.f.depth === 1).map(folderItem);
+      if (S.newIn && q) {
+        items.push({ type: 'folder-new', name: q, html: `<span class="ico-cmd">+</span><span class="pi-main"><span class="pi-t">New folder “${esc(q)}”</span></span><span class="pi-path" title="${esc(S.newIn.path)}">in ${esc(S.newIn.path)}</span><span class="pi-n"></span><span class="pi-ago"></span><span class="pi-pin"></span>` });
+      }
+      sections.push({ title: q ? 'Folders' : 'All folders', items });
+    } else if (S.mode === 'pick') {
+      const items = S.choices
+        .map((c) => ({ c, r: q ? fuzzy(q, c.name) : { score: 0, pos: [] } }))
+        .filter((x) => x.r);
+      if (q) items.sort((a, b) => b.r.score - a.r.score);
+      sections.push({ title: 'Choices', items: items.map(({ c, r }) => cmdItem(c, r.pos)) });
     } else if (S.mode === 'shelf') {
       const items = m.shelves
         .map((s) => ({ s, r: q ? fuzzy(q, s.name) : { score: 0, pos: [] } }))
@@ -198,6 +209,11 @@ export function createPalette({ inline = false, actions }) {
   async function activate(it, ev = {}) {
     if (!it) return;
     if (S.mode === 'folder' && it.type === 'folder') { const cb = S.onPick; close(); return cb?.(it.f); }
+    if (S.mode === 'folder' && it.type === 'folder-new') {
+      const cb = S.onPick, parentId = S.newIn.id;
+      close();
+      return cb?.({ create: it.name, parentId });
+    }
     if (S.mode === 'shelf' && (it.type === 'shelf' || it.type === 'shelf-new')) {
       const cb = S.onPick; close(); return cb?.(it.type === 'shelf' ? it.s : { create: it.name });
     }
@@ -208,7 +224,7 @@ export function createPalette({ inline = false, actions }) {
       return actions.open(it.e, how);
     }
     if (it.type === 'folder') { close(); return actions.reveal?.(it.f); }
-    if (it.type === 'cmd') { if (!inline) close(); return it.c.run(); }
+    if (it.type === 'cmd') { if (!inline || S.mode === 'pick') close(); return it.c.run(); }
   }
 
   input.addEventListener('input', () => { S.sel = 0; render(); list.scrollTop = 0; });
@@ -255,14 +271,17 @@ export function createPalette({ inline = false, actions }) {
   foot.addEventListener('click', (ev) => { if (ev.target.closest('[data-fa]')) actions.footerAction?.run(); });
   if (!inline) el.addEventListener('mousedown', (ev) => { if (ev.target === el) close(); });
 
-  function open({ mode: md = 'search', title = '', placeholder, onPick, allowNew = true, query = '' } = {}) {
+  function open({ mode: md = 'search', title = '', placeholder, onPick, allowNew = true, newFolderIn = null, choices = [], query = '' } = {}) {
     S.mode = md;
     S.onPick = onPick || null;
     S.allowNew = allowNew;
+    S.newIn = newFolderIn;
+    S.choices = choices;
     S.sel = 0;
     mode.textContent = title;
     mode.hidden = !title;
-    input.placeholder = placeholder || (md === 'folder' ? 'Folder…' : md === 'shelf' ? 'Shelf name…' : 'Search bookmarks, folders, commands…');
+    input.placeholder = placeholder
+      || (md === 'folder' ? (newFolderIn ? 'Folder, or a name for a new one…' : 'Folder…') : md === 'shelf' ? 'Shelf name…' : md === 'pick' ? 'Choose…' : 'Search bookmarks, folders, commands…');
     input.value = query;
     el.hidden = false;
     S.open = true;

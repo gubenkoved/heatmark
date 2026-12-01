@@ -56,6 +56,7 @@ export const S = {
   cursor: null,
   anchor: null,
   selected: new Set(),
+  clip: null, // what Ctrl+C / Ctrl+X took: { cut, ids: Set, text }
   busy: false,
   firstLoad: true,
   actv: {

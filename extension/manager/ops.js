@@ -1,21 +1,23 @@
-// Operations on bookmarks and shelves (move, archive, delete, pin, restore, import/export), with Undo where it applies.
+// Operations on bookmarks and shelves (move, reorder, sort, archive, delete, pin, edit, restore,
+// import/export). Those that can be reversed record an Undo entry (see undo.js).
 
-import { ensureArchiveFolder, getOtherRootId, restoreNode, slim } from '../lib/bm.js';
-import { confirmDialog, promptDialog } from '../lib/dialog.js';
+import { applyOrder, displayUrl, ensureArchiveFolder, getOtherRootId, restoreNode, slim } from '../lib/bm.js';
+import { confirmDialog, formDialog, promptDialog } from '../lib/dialog.js';
 import { parseQuery } from '../lib/query.js';
 import {
   createShelf, deleteShelf, importExport, markRestored, setPins, renameShelf,
-  resetAll, restoreFromLogEntry, togglePins, shareShelf, copyShelfLocally,
+  resetAll, restoreFromLogEntry, setShelfItems, togglePins, shareShelf, copyShelfLocally,
 } from '../lib/store.js';
 import { buildExport, looksLikeExport, summarize as summarizeExport } from '../lib/transfer.js';
-import { h, lsClear, lsSet, openLink, plural, toast } from '../lib/ui.js';
+import { h, lsClear, lsSet, plural, toast, openLink } from '../lib/ui.js';
 import { pal } from '../manager.js';
 import { renderDetail } from './detail.js';
-import { render, renderStatus, setCursor, syncRowClasses } from './list.js';
+import { cmpRows, entryRow, folderRow, render, renderStatus, rowEl, setCursor, syncRowClasses } from './list.js';
 import { E, KINDS, S, go, inFolder, withBusy } from './state.js';
+import { live, remember, undoable } from './undo.js';
 
 // Existing, movable items whose ancestor isn't also in the list (it travels with the parent).
-function topLevel(ids) {
+export function topLevel(ids) {
   const byId = S.m.idx.byId;
   ids = ids.filter((id) => byId.has(id) && !(S.m.idx.folderById.get(id)?.depth <= 1));
   const set = new Set(ids);
@@ -23,6 +25,14 @@ function topLevel(ids) {
     for (let p = byId.get(id)?.parentId; p; p = byId.get(p)?.parentId) if (set.has(p)) return false;
     return true;
   });
+}
+
+// The same ids in the order of the tree, top to bottom, whatever order they were picked in.
+export function inOrder(ids) {
+  const pos = new Map();
+  let i = 0;
+  for (const id of S.m.idx.byId.keys()) pos.set(id, i++);
+  return [...ids].sort((a, b) => pos.get(a) - pos.get(b));
 }
 
 async function each(ids, fn) {
@@ -35,8 +45,7 @@ async function each(ids, fn) {
 
 const done = (verb, n, failed) => `${verb} ${plural(n - failed, 'item')}${failed ? ` · ${failed} failed` : ''}`;
 
-// Where items are now, ordered by folder and position: putting them back in this order, each at
-// its old index, reproduces the original order.
+// Where items are now, ordered by folder and position.
 function snapshot(ids) {
   return ids
     .map((id) => {
@@ -46,26 +55,132 @@ function snapshot(ids) {
     .sort((a, b) => (a.parentId === b.parentId ? a.index - b.index : a.parentId < b.parentId ? -1 : 1));
 }
 
+// Put items back where a snapshot found them. Per folder, the old order is rebuilt from what
+// the folder holds now, with each item back at its old index.
 async function moveBack(snaps) {
+  const byParent = new Map();
   for (const sn of snaps) {
-    try {
-      const siblings = await chrome.bookmarks.getChildren(sn.parentId);
-      await chrome.bookmarks.move(sn.id, { parentId: sn.parentId, index: Math.min(sn.index, siblings.length) });
-    } catch (err) { console.error(err); }
+    if (!byParent.has(sn.parentId)) byParent.set(sn.parentId, []);
+    byParent.get(sn.parentId).push(sn);
   }
+  let failed = 0;
+  for (const [parentId, list] of byParent) {
+    try {
+      const ids = list.map((sn) => live(sn.id));
+      const back = new Set(ids);
+      const want = (await chrome.bookmarks.getChildren(live(parentId))).map((n) => n.id).filter((id) => !back.has(id));
+      list.forEach((sn, i) => want.splice(Math.min(sn.index, want.length), 0, ids[i]));
+      failed += await applyOrder(live(parentId), want);
+    } catch (err) {
+      failed += list.length;
+      console.error(err);
+    }
+  }
+  if (failed) throw new Error(`Could not put back ${plural(failed, 'item')}`);
 }
 
-async function moveItems(ids, parentId, verb) {
-  ids = topLevel(ids).filter((id) => S.m.idx.byId.get(id)?.parentId !== parentId);
+// Move items into a folder, keeping their order in the tree, right before the sibling
+// `beforeId` (null: at the end). Items already in that folder are reordered.
+async function placeItems(ids, parentId, beforeId, verb, { quiet = false } = {}) {
+  // A folder created a moment ago (the Archive, on first use) isn't in the model yet: it is empty.
+  const parent = S.m.idx.folderById.get(parentId);
+  if (parent?.depth === 0) return;
+  const above = new Set([...(parent?.ancestors || []), parentId]); // a folder can't go inside itself
+  ids = inOrder(topLevel(ids)).filter((id) => !above.has(id));
   if (!ids.length) return;
+  const moving = new Set(ids);
+  const kids = (parent?.node.children || []).map((c) => c.id);
+  const rest = kids.filter((id) => !moving.has(id));
+  // an anchor that is moving too stands for the next sibling that stays
+  let anchor = beforeId == null ? -1 : kids.indexOf(beforeId);
+  while (anchor >= 0 && anchor < kids.length && moving.has(kids[anchor])) anchor++;
+  const at = anchor < 0 || anchor >= kids.length ? rest.length : rest.indexOf(kids[anchor]);
+  const want = [...rest.slice(0, at), ...ids, ...rest.slice(at)];
+  if (want.join() === kids.join()) return;
   const snaps = snapshot(ids);
-  const failed = await each(ids, (id) => chrome.bookmarks.move(id, { parentId }));
-  toast(done(verb, ids.length, failed), { action: 'Undo', run: () => withBusy(() => moveBack(snaps)) });
+  const stayed = snaps.every((sn) => sn.parentId === parentId);
+  const failed = await applyOrder(parentId, want);
+  undoable(done(stayed ? 'Reordered' : verb, ids.length, failed), () => moveBack(snaps), { quiet });
 }
 
-export const opMove = (ids, parentId) => withBusy(() => moveItems(ids, parentId, 'Moved'));
+const notIn = (ids, parentId) => ids.filter((id) => S.m.idx.byId.get(id)?.parentId !== parentId);
 
-export const opArchive = (ids) => withBusy(async () => moveItems(ids, await ensureArchiveFolder(), 'Archived'));
+// Into a folder, at the end; items that are already in it stay where they are.
+export const opMove = (ids, parentId) => withBusy(() => placeItems(notIn(ids, parentId), parentId, null, 'Moved'));
+
+// Into a folder at an exact spot; this is also how items are reordered inside one folder.
+export const opPlace = (ids, parentId, beforeId = null, opts) => withBusy(() => placeItems(ids, parentId, beforeId, 'Moved', opts));
+
+export const opArchive = (ids) => withBusy(async () => {
+  const archive = await ensureArchiveFolder();
+  await placeItems(notIn(ids, archive), archive, null, 'Archived');
+});
+
+// The folder all these items sit in, or null when they are spread over several.
+function sharedParent(ids) {
+  const parents = new Set(ids.map((id) => S.m.idx.byId.get(id).parentId));
+  return parents.size === 1 ? [...parents][0] : null;
+}
+
+// Reorder among siblings from the keyboard or a menu: one step up or down, or to an end.
+// A selection that isn't contiguous is gathered at the place it moves to.
+export async function opShift(ids, to) {
+  if (S.busy) return;
+  ids = topLevel(ids);
+  if (!ids.length) return;
+  const parentId = sharedParent(ids);
+  if (parentId == null) { toast('Select items from one folder to reorder them'); return; }
+  const kids = S.m.idx.byId.get(parentId).children.map((c) => c.id);
+  const moving = new Set(ids);
+  const first = kids.findIndex((id) => moving.has(id)), last = kids.findLastIndex((id) => moving.has(id));
+  const firstStaying = kids.find((id) => !moving.has(id)) ?? null;
+  const beforeId = to === 'top' || (to === 'up' && first === 0) ? firstStaying
+    : to === 'up' ? kids[first - 1]
+      : to === 'down' ? kids[last + 2] ?? null : null;
+  await opPlace(ids, parentId, beforeId, { quiet: to === 'up' || to === 'down' });
+  rowEl(S.cursor)?.scrollIntoView({ block: 'nearest' });
+}
+
+// Can these items be reordered together from a menu?
+export const canShift = (ids) => {
+  const top = topLevel(ids);
+  return top.length > 0 && top.length === ids.length && sharedParent(top) != null;
+};
+
+export const SORTS = [
+  { key: 'name', dir: 1, name: 'Name', hint: 'A to Z', by: 'name' },
+  { key: 'v30', dir: -1, name: 'Most visited', hint: 'visits in 30 days', by: 'visits' },
+  { key: 'last', dir: -1, name: 'Last visited', hint: 'most recent first', by: 'last visit' },
+  { key: 'added', dir: -1, name: 'Newest', hint: 'by date added', by: 'date added, newest first' },
+  { key: 'added', dir: 1, name: 'Oldest', hint: 'by date added', by: 'date added, oldest first' },
+];
+
+// Rewrite the order of a folder's own contents (not of its subfolders): folders first, as in
+// Chrome's "Sort by name".
+export function opSort(folderId, sort) {
+  return withBusy(async () => {
+    const m = S.m;
+    const f = m.idx.folderById.get(folderId);
+    if (!f || f.depth === 0) return;
+    const rows = (f.node.children || []).map((c) => (c.url ? entryRow(m.idx.entryById.get(c.id)) : folderRow(m.idx.folderById.get(c.id))));
+    const cmp = cmpRows(sort);
+    const want = [...rows.filter((r) => r.folder).sort(cmp), ...rows.filter((r) => !r.folder).sort(cmp)].map((r) => r.id);
+    const ids = rows.map((r) => r.id);
+    if (want.join() === ids.join()) { toast('Already in that order'); return; }
+    const snaps = snapshot(ids);
+    const failed = await applyOrder(folderId, want);
+    undoable(`Sorted “${f.node.title}” by ${sort.by}${failed ? ` · ${failed} failed` : ''}`, () => moveBack(snaps));
+  });
+}
+
+export function pickSort(folderId) {
+  const f = S.m.idx.folderById.get(folderId);
+  if (!f || f.depth === 0) return;
+  pal.open({
+    mode: 'pick', title: `Sort “${f.node.title}” by`, placeholder: 'Name, visits, date…',
+    choices: SORTS.map((sort) => ({ name: sort.name, hint: sort.hint, run: () => opSort(folderId, sort) })),
+  });
+}
 
 export function opUnarchive(ids) {
   ids = topLevel(ids);
@@ -77,17 +192,17 @@ export function opUnarchive(ids) {
       const target = entry && S.m.idx.byId.has(entry.oldParentId) ? entry.oldParentId : fallback;
       return chrome.bookmarks.move(id, { parentId: target });
     });
-    toast(done('Moved back', ids.length, failed), { action: 'Undo', run: () => withBusy(() => moveBack(snaps)) });
+    undoable(done('Moved back', ids.length, failed), () => moveBack(snaps));
   });
 }
 
-export async function opDelete(ids) {
+export async function opDelete(ids, { confirmed = false } = {}) {
   const m = S.m;
   ids = topLevel(ids);
   if (!ids.length) return;
   const snaps = snapshot(ids);
   const links = snaps.reduce((s, sn) => s + (sn.node.url ? 1 : (m.idx.folderById.get(sn.id)?.agg.count || 0)), 0);
-  if (links > 25 && !(await confirmDialog({
+  if (!confirmed && links > 25 && !(await confirmDialog({
     title: `Delete ${plural(links, 'bookmark')}?`,
     message: `${snaps.some((sn) => !sn.node.url) ? 'This includes the contents of the selected folders. ' : ''}They are also removed from Chrome sync. You can undo right after, and every deletion stays restorable from the log.`,
     ok: 'Delete', danger: true,
@@ -95,22 +210,57 @@ export async function opDelete(ids) {
   const trees = snaps.map((sn) => ({ ...sn, node: slim(sn.node) }));
   const pinsBefore = m.shelves.flatMap((s) => s.items.map((id) => ({ shelf: s.id, id })));
   return withBusy(async () => {
-    const failed = await each(ids, (id) => (m.idx.byId.get(id).url ? chrome.bookmarks.remove(id) : chrome.bookmarks.removeTree(id)));
-    toast(done('Deleted', ids.length, failed), {
-      action: 'Undo',
-      run: () => withBusy(async () => {
-        const idMap = new Map();
-        for (const { node, parentId, index } of trees) {
-          const [parent] = await chrome.bookmarks.get(parentId).catch(() => []);
-          const localOnly = node.syncing === false;
-          const sameParent = parent && !parent.url && (!localOnly || parent.syncing === false);
-          await restoreNode(node, sameParent ? parentId : await getOtherRootId(localOnly), sameParent ? index : undefined, idMap);
-        }
-        for (const p of pinsBefore) if (idMap.has(p.id)) await setPins([idMap.get(p.id)], p.shelf, true);
-        await markRestored(idMap);
-      }),
+    const gone = new Set();
+    const failed = await each(ids, async (id) => {
+      await (m.idx.byId.get(id).url ? chrome.bookmarks.remove(id) : chrome.bookmarks.removeTree(id));
+      gone.add(id);
+    });
+    undoable(done('Deleted', ids.length, failed), async () => {
+      const idMap = new Map();
+      for (const { id, node, parentId, index } of trees) {
+        if (!gone.has(id)) continue;
+        const [parent] = await chrome.bookmarks.get(live(parentId)).catch(() => []);
+        const localOnly = node.syncing === false;
+        const sameParent = parent && !parent.url && (!localOnly || parent.syncing === false);
+        await restoreNode(node, sameParent ? parent.id : await getOtherRootId(localOnly), sameParent ? index : undefined, idMap);
+      }
+      remember(idMap);
+      for (const p of pinsBefore) if (idMap.has(p.id)) await setPins([idMap.get(p.id)], p.shelf, true);
+      await markRestored(idMap);
     });
   });
+}
+
+// Among these bookmarks, the copies that are surplus: each address keeps one, a pinned copy
+// first, then one outside the Archive, then the oldest.
+export function extraCopies(entries) {
+  const m = S.m;
+  const groups = new Map();
+  for (const e of entries) {
+    if (!groups.has(e.norm)) groups.set(e.norm, []);
+    groups.get(e.norm).push(e);
+  }
+  const rank = (e) => (m.isPinned(e.node.id) ? 0 : 2) + (e.inArchive ? 1 : 0);
+  const extra = [];
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    group.sort((a, b) => rank(a) - rank(b) || a.added - b.added);
+    extra.push(...group.slice(1));
+  }
+  return extra;
+}
+
+export async function opDedupe(ids) {
+  const entries = ids.map((id) => S.m.idx.entryById.get(id)).filter(Boolean);
+  const extra = extraCopies(entries);
+  if (!extra.length) { toast('No address is bookmarked twice among these'); return; }
+  const addresses = new Set(extra.map((e) => e.norm)).size;
+  const ok = await confirmDialog({
+    title: `Remove ${plural(extra.length, 'extra copy', 'extra copies')}?`,
+    message: `${plural(addresses, 'address is', 'addresses are')} bookmarked more than once here. Each keeps one bookmark: a pinned one if there is one, otherwise the oldest. You can undo right after, and the log keeps every removed copy.`,
+    ok: 'Remove copies', danger: true,
+  });
+  if (ok) await opDelete(extra.map((e) => e.node.id), { confirmed: true });
 }
 
 export function opPin(ids, shelfId, onlyPin = false) {
@@ -120,8 +270,18 @@ export function opPin(ids, shelfId, onlyPin = false) {
     const r = await togglePins(links, shelfId, onlyPin);
     if (!r.changed.length) { toast(`Already pinned to ${r.shelf}`); return; }
     const pinned = r.kind === 'pinned';
-    toast(`${pinned ? 'Pinned' : 'Unpinned'} ${plural(r.changed.length, 'bookmark')} ${pinned ? 'to' : 'from'} ${r.shelf}`,
-      { action: 'Undo', run: () => withBusy(() => setPins(r.changed, r.shelfId, !pinned)) });
+    undoable(`${pinned ? 'Pinned' : 'Unpinned'} ${plural(r.changed.length, 'bookmark')} ${pinned ? 'to' : 'from'} ${r.shelf}`,
+      () => setPins(r.changed.map(live), r.shelfId, !pinned));
+  });
+}
+
+// A new order for a shelf's pins.
+export function opShelfOrder(shelfId, items) {
+  const before = S.m.shelves.find((s) => s.id === shelfId)?.items;
+  if (!before || S.busy) return;
+  return withBusy(async () => {
+    await setShelfItems(shelfId, items);
+    undoable('Reordered the shelf', () => setShelfItems(shelfId, before), { quiet: true });
   });
 }
 
@@ -165,10 +325,52 @@ export function pickShelf(ids) {
   });
 }
 
-export function pickFolder(ids) {
-  ids = ids.filter((id) => S.m.idx.byId.has(id));
+// A folder new items can go into: the one asked for, or Other bookmarks from the top level and
+// from views.
+async function homeFolder(parentId) {
+  const f = parentId && S.m.idx.folderById.get(parentId);
+  return f && f.depth >= 1 ? parentId : getOtherRootId();
+}
+
+export const expandTo = (folderId) => {
+  for (const id of [...(S.m.idx.folderById.get(folderId)?.ancestors || []), folderId]) S.expanded.add(id);
+  lsSet('expanded', [...S.expanded]);
+};
+
+// Take back a folder Heatmark created, unless something has been put into it since.
+async function removeCreatedFolder(id) {
+  try { await chrome.bookmarks.remove(live(id)); } catch { throw new Error('The new folder has items in it now, so it stays'); }
+}
+
+// Move items into a folder made for them. It takes the place of the first item when they
+// all come from the folder it is created in.
+function opMoveToNew(ids, parentId, title) {
+  return withBusy(async () => {
+    const moved = inOrder(topLevel(ids));
+    if (!moved.length) return;
+    const snaps = snapshot(moved);
+    const inPlace = snaps.every((sn) => sn.parentId === parentId);
+    const folder = await chrome.bookmarks.create({ parentId, title, ...(inPlace ? { index: snaps[0].index } : {}) });
+    expandTo(parentId);
+    const failed = await applyOrder(folder.id, moved);
+    undoable(`${done('Moved', moved.length, failed)} to the new folder “${title}”`, async () => {
+      await moveBack(snaps);
+      await removeCreatedFolder(folder.id);
+    });
+  });
+}
+
+export async function pickFolder(ids) {
+  const m = S.m;
+  ids = ids.filter((id) => m.idx.byId.has(id));
   if (!ids.length) return;
-  pal.open({ mode: 'folder', title: `Move ${plural(ids.length, 'item')} to`, onPick: (f) => opMove(ids, f.node.id) });
+  // A new folder goes next to the items when they share a folder, else into the folder on screen.
+  const near = m.idx.folderById.get(sharedParent(ids) ?? (S.route.kind === 'folder' ? S.route.id : null));
+  const home = m.idx.folderById.get(await homeFolder(near?.node.id));
+  pal.open({
+    mode: 'folder', title: `Move ${plural(ids.length, 'item')} to`, newFolderIn: { id: home.node.id, path: home.pathStr },
+    onPick: (f) => (f.create ? opMoveToNew(ids, f.parentId, f.create) : opMove(ids, f.node.id)),
+  });
 }
 
 // Select a bookmark in the list; with inTree, always show it in its place in the folder tree.
@@ -211,11 +413,12 @@ export async function copyText(text, message) {
 
 export const markdownLink = (e) => `[${(e.node.title || e.durl).replace(/([[\]])/g, '\\$1')}](${e.node.url})`;
 
-export async function openInWindow(urls) {
+export async function openInWindow(urls, { incognito = false } = {}) {
   urls = urls.filter((u) => !/^javascript:/i.test(u));
   if (!urls.length) return;
-  if (urls.length > 15 && !(await confirmDialog({ title: `Open ${urls.length} tabs in a new window?`, ok: 'Open all' }))) return;
-  try { await chrome.windows.create({ url: urls }); } catch (err) { toast(`Chrome can't open these URLs: ${err.message || err}`); }
+  const where = incognito ? 'an incognito window' : 'a new window';
+  if (urls.length > 15 && !(await confirmDialog({ title: `Open ${urls.length} tabs in ${where}?`, ok: 'Open all' }))) return;
+  try { await chrome.windows.create({ url: urls, incognito }); } catch (err) { toast(`Chrome can't open these URLs: ${err.message || err}`); }
 }
 
 export function linksUnder(folderId) {
@@ -242,12 +445,30 @@ export function selectAll() {
   renderStatus();
 }
 
+// Change a bookmark's title or address, or a folder's title.
+export function opEdit(id, changes) {
+  const n = S.m.idx.byId.get(id);
+  if (!n) return;
+  const next = {}, old = {};
+  for (const [field, value] of Object.entries(changes)) {
+    if (value !== n[field]) { next[field] = value; old[field] = n[field]; }
+  }
+  if (!Object.keys(next).length) return;
+  return withBusy(async () => {
+    await chrome.bookmarks.update(id, next);
+    undoable('url' in next ? 'Address changed' : `Renamed to “${next.title}”`, () => chrome.bookmarks.update(live(id), old));
+  });
+}
+
 export async function renameItem(id) {
   const n = S.m.idx.byId.get(id);
   if (!n) return;
   const title = await promptDialog({ title: n.url ? 'Rename bookmark' : 'Rename folder', value: n.title, ok: 'Rename' });
-  if (title != null && title !== n.title) withBusy(() => chrome.bookmarks.update(id, { title }));
+  if (title != null) opEdit(id, { title });
 }
+
+// A full address, or what the user most likely meant by a bare one (example.com/page).
+export const asUrl = (v) => (/^[a-z][\w+.-]*:/i.test(v) ? v : /^[^\s/]+\.[^\s]+$/.test(v) ? `https://${v}` : null);
 
 export async function editUrl(id) {
   const n = S.m.idx.byId.get(id);
@@ -256,23 +477,41 @@ export async function editUrl(id) {
     title: 'Edit URL', value: n.url, ok: 'Save',
     validate: (v) => (/^[a-z][\w+.-]*:/i.test(v) ? null : 'Enter a full URL, including https://'),
   });
-  if (url != null && url !== n.url) withBusy(() => chrome.bookmarks.update(id, { url }));
+  if (url != null) opEdit(id, { url });
+}
+
+// Create one item, show it, and put the cursor on it.
+async function createIn(parentId, args, label) {
+  let created = null;
+  await withBusy(async () => {
+    created = await chrome.bookmarks.create({ parentId, ...args });
+    expandTo(parentId);
+    undoable(label, () => (created.url ? chrome.bookmarks.remove(live(created.id)) : removeCreatedFolder(created.id)));
+  });
+  if (created && S.rowIndex.has(created.id)) setCursor(created.id);
 }
 
 export async function newFolder(parentId) {
-  const m = S.m;
-  const parent = parentId && m.idx.folderById.get(parentId);
-  if (!parent || parent.depth === 0) parentId = await getOtherRootId();
-  const where = m.idx.folderById.get(parentId)?.pathStr || 'Other bookmarks';
+  parentId = await homeFolder(parentId);
+  const where = S.m.idx.folderById.get(parentId)?.pathStr || 'Other bookmarks';
   const title = await promptDialog({ title: 'New folder', message: `Inside ${where}`, placeholder: 'Folder name', ok: 'Create' });
-  if (title == null) return;
-  let created = null;
-  await withBusy(async () => {
-    created = await chrome.bookmarks.create({ parentId, title });
-    for (const id of [...(m.idx.folderById.get(parentId)?.ancestors || []), parentId]) S.expanded.add(id);
-    lsSet('expanded', [...S.expanded]);
+  if (title != null) await createIn(parentId, { title }, `Created the folder “${title}”`);
+}
+
+export async function newBookmark(parentId) {
+  parentId = await homeFolder(parentId);
+  const where = S.m.idx.folderById.get(parentId)?.pathStr || 'Other bookmarks';
+  const v = await formDialog({
+    title: 'New bookmark', message: `Inside ${where}`, ok: 'Add',
+    fields: [
+      { key: 'url', label: 'Address', placeholder: 'https://…' },
+      { key: 'title', label: 'Name', placeholder: 'Optional: the address is used without one', optional: true },
+    ],
+    validate: (values) => (asUrl(values.url) ? null : 'Enter a web address, like example.com/page'),
   });
-  if (created && S.rowIndex.has(created.id)) setCursor(created.id);
+  if (!v) return;
+  const url = asUrl(v.url), title = v.title || displayUrl(url);
+  await createIn(parentId, { title, url }, `Added “${title}”`);
 }
 
 // Merge an export (from this or another install) into this one. The worker does the work.

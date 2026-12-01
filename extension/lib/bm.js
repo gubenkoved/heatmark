@@ -127,6 +127,59 @@ export function countUrls(n) {
   return (n.children || []).reduce((s, c) => s + countUrls(c), 0);
 }
 
+// Positions in `a` of a longest increasing run; entries below zero never count.
+function longestRun(a) {
+  const tails = [], prev = new Array(a.length).fill(-1);
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] < 0) continue;
+    let lo = 0, hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (a[tails[mid]] < a[i]) lo = mid + 1; else hi = mid;
+    }
+    if (lo > 0) prev[i] = tails[lo - 1];
+    tails[lo] = i;
+  }
+  const keep = new Set();
+  for (let i = tails.length ? tails[tails.length - 1] : -1; i >= 0; i = prev[i]) keep.add(i);
+  return keep;
+}
+
+// Give these children of a folder the relative order `want`, with as few moves as possible;
+// ids in `want` that live in another folder are moved in. Returns how many moves failed.
+//
+// chrome.bookmarks.move reads `index` as "insert before the item now at that index", for a
+// move inside one folder too (moving A to index 3 in ABCD gives BCAD). Every move here targets
+// the current index of the item that should follow, so that rule never needs a correction.
+export async function applyOrder(parentId, want) {
+  const cur = (await chrome.bookmarks.getChildren(parentId)).map((n) => n.id);
+  const at = new Map(cur.map((id, i) => [id, i]));
+  const keep = longestRun(want.map((id) => at.get(id) ?? -1));
+  let failed = 0;
+  // Last first: when an item moves, the one that should follow it is already in place.
+  for (let i = want.length - 1; i >= 0; i--) {
+    if (keep.has(i)) continue;
+    const id = want[i];
+    const before = () => {
+      for (let j = i + 1; j < want.length; j++) {
+        const k = cur.indexOf(want[j]);
+        if (k >= 0) return k;
+      }
+      return cur.length;
+    };
+    try {
+      await chrome.bookmarks.move(id, { parentId, index: before() });
+      const from = cur.indexOf(id);
+      if (from >= 0) cur.splice(from, 1);
+      cur.splice(before(), 0, id);
+    } catch (err) {
+      failed++;
+      console.error(err);
+    }
+  }
+  return failed;
+}
+
 // Recreate a removed subtree. idMap collects old id → new id (to re-pin).
 export async function restoreNode(node, parentId, index, idMap = new Map()) {
   const args = { parentId, title: node.title };

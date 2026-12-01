@@ -106,7 +106,7 @@ export function barsSVG(days, keys, { w = 288, h = 48 } = {}) {
   return `<svg class="chart" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${ticks}<path class="ch-base" d="M0 ${h - 0.5}H${w}"/><path class="ch-bar" d="${d}"/></svg>`;
 }
 
-// Open a bookmark URL: how = 'tab' | 'background' | 'here' | 'window'. 'here' replaces the tab
+// Open a bookmark URL: how = 'tab' | 'background' | 'here' | 'window' | 'incognito'. 'here' replaces the tab
 // `hereTabId` (or the calling page's own tab). Bookmarklets can't run from an extension page.
 export async function openLink(url, how = 'tab', hereTabId = null) {
   if (/^javascript:/i.test(url)) {
@@ -114,7 +114,7 @@ export async function openLink(url, how = 'tab', hereTabId = null) {
     return false;
   }
   try {
-    if (how === 'window') await chrome.windows.create({ url });
+    if (how === 'window' || how === 'incognito') await chrome.windows.create({ url, incognito: how === 'incognito' });
     else if (how === 'here') await chrome.tabs.update(hereTabId ?? (await chrome.tabs.getCurrent()).id, { url });
     else await chrome.tabs.create({ url, active: how !== 'background' });
     return true;

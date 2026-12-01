@@ -3,12 +3,13 @@
 import { openMenu } from '../lib/menu.js';
 import { moveShelf, setDefaultShelf } from '../lib/store.js';
 import { openLink } from '../lib/ui.js';
+import { clipSet, opPaste, spotAfter, spotHere } from './clip.js';
 import { targets } from './detail.js';
 import { toggleFolder } from './list.js';
 import {
-  changeShelfStorage, collapseAll, copyText, editUrl, expandAll, linksUnder, markdownLink,
-  newFolder, newShelf, opArchive, opDelete, opPin, opUnarchive,
-  openEntries, openInWindow, pickFolder, pickShelf, removeShelf, renameItem,
+  canShift, changeShelfStorage, collapseAll, copyText, editUrl, expandAll, extraCopies, linksUnder, markdownLink,
+  newBookmark, newFolder, newShelf, opArchive, opDedupe, opDelete, opPin, opShift, opUnarchive,
+  openEntries, openInWindow, pickFolder, pickShelf, pickSort, removeShelf, renameItem,
   renameShelfInline, reveal, selectAll,
 } from './ops.js';
 import { E, S, go, withBusy } from './state.js';
@@ -26,14 +27,20 @@ export function entryMenu(ids) {
   const archived = ids.every((id) => m.idx.entryById.get(id)?.inArchive || m.idx.folderById.get(id)?.inArchive);
   const urls = es.map((e) => e.node.url);
   const inTreeHere = one && S.mode === 'tree' && S.rowIndex.has(one.node.id);
+  const copies = one && m.dupKey.has(one.node.id) ? m.idx.urls.filter((x) => x !== one && x.norm === one.norm) : [];
   return [
     ids.length > 1 && { header: `${ids.length} selected` },
     n && { label: n > 1 ? `Open ${n} in new tabs` : 'Open in new tab', key: '↵', run: () => openEntries(es.map((e) => e.node.id)) },
     one && { label: 'Open in this tab', key: 'Shift ↵', run: () => openLink(one.node.url, 'here') },
     n && { label: n > 1 ? `Open ${n} in new window` : 'Open in new window', run: () => openInWindow(urls) },
+    n && { label: n > 1 ? `Open ${n} in incognito window` : 'Open in incognito window', run: () => openInWindow(urls, { incognito: true }) },
     '-',
-    n && { label: n > 1 ? `Copy ${n} links` : 'Copy link', run: () => copyText(urls.join('\n'), n > 1 ? `Copied ${n} links` : 'Link copied') },
+    { label: 'Cut', key: 'Ctrl X', run: () => clipSet(ids, true) },
+    n === ids.length
+      ? { label: n > 1 ? `Copy ${n} links` : 'Copy link', key: 'Ctrl C', run: () => clipSet(ids) }
+      : { label: 'Copy', key: 'Ctrl C', run: () => clipSet(ids) },
     n && { label: 'Copy as Markdown', run: () => copyText(es.map(markdownLink).join('\n'), 'Copied as Markdown') },
+    ...(inTreeHere ? pasteItems('Paste after this', spotAfter(one.node.id)) : []),
     '-',
     n && { label: pinned ? `Unpin from ${shelf}` : `Pin to ${shelf}`, key: 'P', run: () => opPin(es.map((e) => e.node.id)) },
     n && { label: 'Pin to shelf…', key: 'Shift P', run: () => pickShelf(ids) },
@@ -41,12 +48,30 @@ export function entryMenu(ids) {
     one && { label: 'Rename…', key: 'E', run: () => renameItem(one.node.id) },
     one && { label: 'Edit URL…', run: () => editUrl(one.node.id) },
     { label: 'Move to…', key: 'M', run: () => pickFolder(ids) },
+    ...shiftItems(ids),
     one && !inTreeHere && { label: 'Show in folder', run: () => reveal(one.node.id, { inTree: true }) },
-    one && m.dupKey.has(one.node.id) && { label: 'Show duplicates', run: () => showDuplicates(one) },
+    '-',
+    copies.length && { label: 'Show duplicates', run: () => showDuplicates(one) },
+    copies.length && { label: `Remove ${copies.length === 1 ? 'the other copy' : `${copies.length} other copies`}`, run: () => opDelete(copies.map((x) => x.node.id)) },
+    !one && extraCopies(es).length && { label: 'Keep one bookmark per address…', run: () => opDedupe(ids) },
     '-',
     { label: archived ? 'Unarchive' : 'Archive', key: 'A', run: () => (archived ? opUnarchive(ids) : opArchive(ids)) },
     { label: ids.length > 1 ? `Delete ${ids.length}` : 'Delete', key: 'Del', danger: true, run: () => opDelete(ids) },
   ];
+}
+
+// Reordering among siblings, where the list shows Chrome's own order.
+function shiftItems(ids, { anywhere = false } = {}) {
+  if (!(anywhere || (S.mode === 'tree' && S.sort.key === 'manual')) || !canShift(ids)) return [];
+  return [
+    { label: 'Move to top', run: () => opShift(ids, 'top') },
+    { label: 'Move to bottom', run: () => opShift(ids, 'bottom') },
+  ];
+}
+
+// Paste what was cut or copied in Heatmark at the spot the menu is for.
+function pasteItems(label, spot) {
+  return S.clip ? [{ label, disabled: !spot, run: () => opPaste(null, spot) }] : [];
 }
 
 function showDuplicates(e) {
@@ -64,13 +89,21 @@ export function folderMenu(id, { fromSidebar = false } = {}) {
   return [
     links.length && { label: `Open all ${links.length}`, run: () => openEntries(links.map((e) => e.node.id)) },
     links.length && { label: 'Open all in new window', run: () => openInWindow(links.map((e) => e.node.url)) },
+    links.length && { label: 'Open all in incognito window', run: () => openInWindow(links.map((e) => e.node.url), { incognito: true }) },
     '-',
     row && { label: row.open ? 'Collapse' : 'Expand', key: row.open ? '←' : '→', run: () => toggleFolder(id) },
     !(S.route.kind === 'folder' && S.route.id === id) && { label: 'Show folder', run: () => go(`folder:${id}`) },
+    { label: 'New bookmark inside…', run: () => newBookmark(id) },
     { label: 'New folder inside…', run: () => newFolder(id) },
+    f.childCount > 1 && { label: 'Sort contents…', run: () => pickSort(id) },
+    '-',
+    editable && { label: 'Cut', key: fromSidebar ? '' : 'Ctrl X', run: () => clipSet([id], true) },
+    editable && { label: 'Copy', key: fromSidebar ? '' : 'Ctrl C', run: () => clipSet([id]) },
+    ...pasteItems('Paste inside', { parentId: id, beforeId: null }),
     '-',
     editable && { label: 'Rename…', key: fromSidebar ? '' : 'E', run: () => renameItem(id) },
     editable && { label: 'Move to…', key: fromSidebar ? '' : 'M', run: () => pickFolder([id]) },
+    ...(editable ? shiftItems([id], { anywhere: fromSidebar }) : []),
     '-',
     editable && { label: f.inArchive ? 'Unarchive' : 'Archive', key: fromSidebar ? '' : 'A', run: () => (f.inArchive ? opUnarchive([id]) : opArchive([id])) },
     editable && { label: 'Delete folder', key: fromSidebar ? '' : 'Del', danger: true, run: () => opDelete([id]) },
@@ -102,8 +135,12 @@ export function shelfMenu(id) {
 // Empty space in the list
 export function listMenu() {
   const r = S.route;
+  const sortable = r.kind === 'folder' && S.m.idx.folderById.get(r.id)?.depth >= 1 && S.m.idx.folderById.get(r.id).childCount > 1;
   return [
+    r.kind === 'folder' && { label: 'New bookmark…', run: () => newBookmark(r.id) },
     r.kind === 'folder' && { label: 'New folder…', run: () => newFolder(r.id) },
+    sortable && { label: 'Sort this folder…', run: () => pickSort(r.id) },
+    ...(r.kind === 'folder' ? pasteItems('Paste', spotHere()) : []),
     r.kind === 'shelf' && { label: 'Rename shelf…', run: () => renameShelfInline(r.id) },
     S.rows.length && { label: 'Select all', key: 'Ctrl A', run: selectAll },
     '-',

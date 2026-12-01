@@ -201,6 +201,216 @@ try {
   check('imported visits survive a history sync; other pages are not imported', imp.importedDay === 7 && !imp.notBookmarked && imp.imp1?.pages === 1,
     `day=${imp.importedDay} notBookmarked=${imp.notBookmarked} pages=${imp.imp1?.pages}`);
 
+  // reordering, sorting and editing, against Chrome's own bookmark order
+  await cdp.send('Page.bringToFront', {}, mgr); // a hidden manager doesn't follow bookmark changes
+  const fx = await evaluate(cdp, mgr, `
+    const [root] = await chrome.bookmarks.getTree();
+    const other = root.children.find((c) => c.folderType === 'other' || c.id === '2');
+    const f = await chrome.bookmarks.create({ parentId: other.id, title: 'Reorder' });
+    for (const n of [1, 2, 3, 4, 5]) await chrome.bookmarks.create({ parentId: f.id, title: 'R' + n, url: 'https://example.com/r' + n });
+    const sub = await chrome.bookmarks.create({ parentId: f.id, title: 'Sub' });
+    await chrome.bookmarks.create({ parentId: sub.id, title: 'S1', url: 'https://example.com/s1' });
+    const sorting = await chrome.bookmarks.create({ parentId: other.id, title: 'Sorting' });
+    for (const t of ['beta', 'Zed folder', 'Charlie', 'alpha']) {
+      await chrome.bookmarks.create({ parentId: sorting.id, title: t, ...(t.includes('folder') ? {} : { url: 'https://example.com/sort-' + t }) });
+    }
+    return { f: f.id, sub: sub.id, sorting: sorting.id };
+  `);
+  await evaluate(cdp, mgr, `location.hash = '#folder:${fx.f}'; return 1;`);
+  await sleep(600);
+  const EDIT = `${HELPERS}
+    const order = async (id = '${fx.f}') => (await chrome.bookmarks.getChildren(id)).map((n) => n.title).join(',');
+    const undo = async () => { key('z', { ctrlKey: true }); await sleep(800); };
+    const toastText = () => document.querySelector('.toast')?.textContent || '';
+    const sideOf = (t) => [...document.querySelectorAll('#side .sb-i')].find((r) => r.querySelector('.sb-t')?.textContent === t);
+    // A drag from one element to a point at 'frac' of another's height; 'fill' stands in for a drag from another page.
+    const drag = async (from, to, frac, fill) => {
+      const dt = new DataTransfer();
+      if (fill) fill(dt); else from.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      const rc = to.getBoundingClientRect();
+      const at = { clientX: rc.left + 40, clientY: rc.top + rc.height * frac };
+      to.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+      const line = document.querySelector('.drop-into, .drop-before, .drop-after')?.className.match(/drop-\\w+/)[0] || 'refused';
+      to.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+      (from || to).dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+      await sleep(800);
+      return line;
+    };
+    const paste = (text) => { const dt = new DataTransfer(); dt.setData('text/plain', text); list.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt })); };
+    const ops = await import('./manager/ops.js');
+    const out = {};
+  `;
+
+  const ro = await evaluate(cdp, mgr, `${EDIT}
+    rowOf('R1').click();
+    key('ArrowDown', { altKey: true }); await sleep(600);
+    key('ArrowDown', { altKey: true }); await sleep(600);
+    out.down = await order();
+    key('ArrowUp', { altKey: true }); await sleep(600);
+    out.up = await order();
+    for (let i = 0; i < 3; i++) await undo();
+    out.keysUndone = await order();
+
+    out.lineUp = await drag(rowOf('R5'), rowOf('R1'), 0.2);
+    out.dragUp = await order();
+    out.lineDown = await drag(rowOf('R5'), rowOf('R3'), 0.8);       // down inside one folder: Chrome counts the item itself
+    out.dragDown = await order();
+    document.querySelector('.toast-act').click(); await sleep(800);
+    out.toastUndo = await order();
+    await undo();
+    out.dragUndone = await order();
+
+    // several rows, picked bottom-up, into another folder and to a spot inside it
+    for (const t of ['R4', 'R2']) rowOf(t).dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+    out.lineInto = await drag(rowOf('R2'), rowOf('Sub'), 0.5);
+    out.into = (await order()) + ' / ' + (await order('${fx.sub}'));
+    rowOf('Sub').querySelector('[data-chev]').click(); await sleep(200);
+    key('Escape');
+    out.lineSpot = await drag(rowOf('R1'), rowOf('S1'), 0.2);
+    out.spot = (await order()) + ' / ' + (await order('${fx.sub}'));
+    out.selfRefused = await drag(rowOf('Sub'), rowOf('S1'), 0.2);  // a folder can't go inside itself
+    await undo(); await undo();
+    out.movesUndone = (await order()) + ' / ' + (await order('${fx.sub}'));
+
+    // the sidebar's folders drag too; a permanent folder only takes drops into it
+    out.sideLine = await drag(sideOf('Sorting'), sideOf('Reorder'), 0.1);
+    const other = (await chrome.bookmarks.get('${fx.f}'))[0].parentId;
+    out.sideOrder = (await order(other)).split(',').filter((t) => t === 'Reorder' || t === 'Sorting').join(',');
+    await undo();
+    out.sideUndone = (await order(other)).split(',').filter((t) => t === 'Reorder' || t === 'Sorting').join(',');
+
+    await ops.opSort('${fx.sorting}', ops.SORTS[0]); await sleep(300);
+    out.sorted = await order('${fx.sorting}');
+    await undo();
+    out.sortUndone = await order('${fx.sorting}');
+    return out;
+  `);
+  check('Alt+↓ and Alt+↑ reorder inside a folder, and Ctrl+Z steps back',
+    ro.down === 'R2,R3,R1,R4,R5,Sub' && ro.up === 'R2,R1,R3,R4,R5,Sub' && ro.keysUndone === 'R1,R2,R3,R4,R5,Sub', JSON.stringify(ro));
+  check('dragging between rows reorders up and down, with Undo',
+    ro.lineUp === 'drop-before' && ro.dragUp === 'R5,R1,R2,R3,R4,Sub' && ro.lineDown === 'drop-after' && ro.dragDown === 'R1,R2,R3,R5,R4,Sub'
+      && ro.toastUndo === 'R5,R1,R2,R3,R4,Sub' && ro.dragUndone === 'R1,R2,R3,R4,R5,Sub', JSON.stringify(ro));
+  check('a drag moves a selection into a folder or to a spot in it, in tree order',
+    ro.lineInto === 'drop-into' && ro.into === 'R1,R3,R5,Sub / S1,R2,R4' && ro.lineSpot === 'drop-before' && ro.spot === 'R3,R5,Sub / R1,S1,R2,R4'
+      && ro.selfRefused === 'refused' && ro.movesUndone === 'R1,R2,R3,R4,R5,Sub / S1', JSON.stringify(ro));
+  check('sidebar folders reorder by drag', ro.sideLine === 'drop-before' && ro.sideOrder === 'Sorting,Reorder' && ro.sideUndone === 'Reorder,Sorting', JSON.stringify(ro));
+  check('sorting a folder rewrites its order, folders first, with Undo',
+    ro.sorted === 'Zed folder,alpha,beta,Charlie' && ro.sortUndone === 'beta,Zed folder,Charlie,alpha', JSON.stringify(ro));
+
+  const ed = await evaluate(cdp, mgr, `${EDIT}
+    key('Escape'); key('Escape');
+    // New bookmark: a bare address gets https://, and an empty name falls back to the address
+    ops.newBookmark('${fx.f}'); await sleep(200);
+    const fields = [...document.querySelectorAll('.dlg-back .dlg-in')];
+    fields[0].value = 'not an address';
+    document.querySelector('.dlg-back .btn.primary').click(); await sleep(100);
+    out.refused = document.querySelector('.dlg-back .dlg-err')?.textContent;
+    fields[0].value = 'example.org/new-page';
+    document.querySelector('.dlg-back .btn.primary').click(); await sleep(800);
+    const made = (await chrome.bookmarks.getChildren('${fx.f}')).at(-1);
+    out.made = made.title + ' ' + made.url;
+    out.cursor = document.querySelector('.row.cur .t')?.textContent;
+    await undo();
+    out.madeUndone = await order();
+
+    // Move to… creates the folder in place of the first item
+    rowOf('R1').click();
+    rowOf('R2').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    key('m'); await sleep(300);
+    const input = document.querySelector('.pal-overlay .pal-in');
+    input.value = 'Group'; input.dispatchEvent(new Event('input')); await sleep(100);
+    out.offer = [...document.querySelectorAll('.pal-overlay .pi')].at(-1)?.textContent;
+    key('ArrowUp', {}, input);                                     // wraps to the last choice
+    key('Enter', {}, input); await sleep(900);
+    const group = (await chrome.bookmarks.getChildren('${fx.f}')).find((n) => n.title === 'Group');
+    out.grouped = (await order()) + ' / ' + (group ? await order(group.id) : 'no folder');
+    await undo();
+    out.groupUndone = await order();
+
+    // a rename from the detail pane can be undone
+    key('Escape'); rowOf('R3').click(); await sleep(100);
+    const title = document.querySelector('.detail .d-title[data-edit]');
+    title.value = 'R3 renamed'; title.dispatchEvent(new Event('change', { bubbles: true })); await sleep(600);
+    out.renamed = await order();
+    await undo();
+    out.renameUndone = await order();
+
+    // cut and paste moves, copy and paste makes a copy, pasted text becomes bookmarks
+    rowOf('R1').click();
+    key('x', { ctrlKey: true }); await sleep(100);
+    out.cut = rowOf('R1').classList.contains('cut');
+    rowOf('Sub').click();
+    paste('https://example.com/r1'); await sleep(800);
+    out.cutPasted = (await order()) + ' / ' + (await order('${fx.sub}'));
+    await undo();
+    rowOf('R2').click();
+    key('c', { ctrlKey: true }); await sleep(100);
+    rowOf('R4').click();
+    paste('https://example.com/r2'); await sleep(800);
+    out.copyPasted = await order();
+    await undo();
+    rowOf('R5').click();
+    paste('a note\\nhttps://example.com/pasted\\n[Named \\\\[x\\\\]](https://example.com/pasted-md)'); await sleep(900);
+    out.textPasted = (await chrome.bookmarks.getChildren('${fx.f}')).filter((n) => /pasted/.test(n.url || '')).map((n) => n.title + ' ' + n.index).join(' | ');
+    await undo();
+    out.pasteUndone = (await order()) + ' / ' + (await order('${fx.sub}'));
+
+    // a link dragged in from another page lands where it is dropped, named by its anchor
+    const link = (dt) => { dt.setData('text/uri-list', 'https://example.com/dropped'); dt.setData('text/html', '<a href="https://example.com/dropped">Dropped page</a>'); };
+    out.linkLine = await drag(null, rowOf('R2'), 0.2, link);
+    out.linkDropped = await order();
+    await undo();
+    out.linkUndone = await order();
+    return out;
+  `);
+  check('New bookmark validates the address and Ctrl+Z removes it',
+    /address/.test(ed.refused) && ed.made === 'example.org/new-page https://example.org/new-page' && ed.cursor === 'example.org/new-page' && ed.madeUndone === 'R1,R2,R3,R4,R5,Sub', JSON.stringify(ed));
+  check('Move to… can create the folder, in place, and undo removes it',
+    /New folder “Group”/.test(ed.offer) && ed.grouped === 'Group,R3,R4,R5,Sub / R1,R2' && ed.groupUndone === 'R1,R2,R3,R4,R5,Sub', JSON.stringify(ed));
+  check('a rename can be undone', ed.renamed === 'R1,R2,R3 renamed,R4,R5,Sub' && ed.renameUndone === 'R1,R2,R3,R4,R5,Sub', JSON.stringify(ed));
+  check('cut, copy and paste, and pasting links as text',
+    ed.cut && ed.cutPasted === 'R2,R3,R4,R5,Sub / S1,R1' && ed.copyPasted === 'R1,R2,R3,R4,R2,R5,Sub'
+      && ed.textPasted === 'example.com/pasted 5 | Named [x] 6' && ed.pasteUndone === 'R1,R2,R3,R4,R5,Sub / S1', JSON.stringify(ed));
+  check('a link dropped from another page is bookmarked where it lands',
+    ed.linkLine === 'drop-before' && ed.linkDropped === 'R1,Dropped page,R2,R3,R4,R5,Sub' && ed.linkUndone === 'R1,R2,R3,R4,R5,Sub', JSON.stringify(ed));
+
+  const dd = await evaluate(cdp, mgr, `${EDIT}
+    key('Escape'); key('Escape');
+    // two more bookmarks of R1's page: the oldest one stays
+    await chrome.bookmarks.create({ parentId: '${fx.sub}', title: 'R1 again', url: 'https://www.example.com/r1/' });
+    await chrome.bookmarks.create({ parentId: '${fx.sub}', title: 'R1 once more', url: 'http://example.com/r1' });
+    location.hash = '#view:dups'; await sleep(700);
+    const copies = async () => (await chrome.bookmarks.search('example.com/r1')).filter((n) => /\\/r1\\/?$/.test(n.url)).map((n) => n.title).sort().join(',');
+    out.before = await copies();
+    document.querySelector('[data-act="dedupe"]').click(); await sleep(200);
+    out.asks = document.querySelector('.dlg-back .dlg-t')?.textContent;
+    document.querySelector('.dlg-back .btn.danger-solid').click(); await sleep(1200);
+    out.after = await copies();
+    await undo(); await sleep(600);
+    out.undone = await copies();
+    for (const n of await chrome.bookmarks.getChildren('${fx.sub}')) if (n.title !== 'S1') await chrome.bookmarks.remove(n.id);
+    await sleep(600);
+
+    // shelves reorder by drag
+    const shelfNames = async () => (await chrome.storage.local.get('shelves')).shelves.map((s) => s.name).join(',');
+    out.shelves = await shelfNames();
+    const [first, second] = out.shelves.split(',');
+    out.shelfLine = await drag(sideOf(second), sideOf(first), 0.2);
+    out.shelvesDragged = await shelfNames();
+    await drag(sideOf(second), sideOf(first), 0.8);
+    out.shelvesBack = await shelfNames();
+
+    // an incognito window opens without the extension being allowed in incognito
+    await ops.openInWindow(['https://example.com/r1'], { incognito: true }); await sleep(600);
+    out.incognito = toastText();
+    return out;
+  `);
+  check('Remove extra copies keeps one bookmark per address, with Undo',
+    dd.before === 'R1,R1 again,R1 once more' && /2 extra copies/.test(dd.asks) && dd.after === 'R1' && dd.undone === 'R1,R1 again,R1 once more', JSON.stringify(dd));
+  const [s1, s2] = (dd.shelves || '').split(',');
+  check('shelves reorder by drag', !!s2 && dd.shelfLine === 'drop-before' && dd.shelvesDragged === `${s2},${s1}` && dd.shelvesBack === dd.shelves, JSON.stringify(dd));
+  check('Open in incognito window', !/can't open/.test(dd.incognito), dd.incognito);
+
   const z = await evaluate(cdp, mgr, `${HELPERS}
     await chrome.bookmarks.removeTree('${ids.folder}');
     await sleep(900);

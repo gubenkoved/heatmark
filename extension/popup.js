@@ -37,6 +37,20 @@ const currentEntry = () => {
 };
 const pinCurrent = (shelfId) => act(() => pinPage({ url: tab.url, title: tab.title }, shelfId));
 
+// Bookmark this page in a folder of the user's choice; a page that is bookmarked moves there.
+function fileCurrent() {
+  const cur = currentEntry();
+  pal.open({
+    mode: 'folder', title: cur ? 'Move this page’s bookmark to' : 'Bookmark this page in',
+    onPick: (folder) => act(async () => {
+      const where = folder.pathStr || folder.node.title;
+      if (!cur) await chrome.bookmarks.create({ parentId: folder.node.id, title: tab.title || tab.url, url: tab.url });
+      else if (cur.node.parentId !== folder.node.id) await chrome.bookmarks.move(cur.node.id, { parentId: folder.node.id });
+      toast(`${cur ? 'Moved to' : 'Bookmarked in'} ${where}`);
+    }),
+  });
+}
+
 function pickShelf(onPick) {
   pal.open({ mode: 'shelf', title: 'Pin to shelf', allowNew: false, onPick: (shelf) => onPick(shelf.id) });
 }
@@ -67,6 +81,11 @@ const pal = createPalette({
           { id: 'pin-current', showEmpty: true, hint: tab.title ? tab.title.slice(0, 40) : '', name, run: () => pinCurrent() },
           // Named without "pin", so ">pin" + Enter still runs the command above.
           { id: 'pick-shelf', showEmpty: true, name: 'Choose a shelf for this page…', run: () => pickShelf(pinCurrent) },
+          {
+            id: 'file-current', showEmpty: true, run: fileCurrent,
+            name: cur ? 'Move this page’s bookmark to a folder…' : 'Bookmark this page in a folder…',
+            hint: cur ? cur.pathStr : '',
+          },
         ] : []),
         { id: 'manager', showEmpty: true, name: 'Open Heatmark', hint: 'tree, activity, log', run: openManager },
       ];
@@ -81,6 +100,7 @@ const pal = createPalette({
         { label: 'Open in this tab', key: 'Shift ↵', run: run('here') },
         { label: 'Open in background tab', key: 'Ctrl ↵', run: run('background') },
         { label: 'Open in new window', run: run('window') },
+        { label: 'Open in incognito window', run: run('incognito') },
         '-',
         { label: 'Copy link', run: () => navigator.clipboard.writeText(node.url).then(() => toast('Link copied'), () => toast('Could not copy')) },
         '-',
