@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.0 — 2026-12-01
+
+- Reorder bookmarks and folders: drag rows between rows (also across folders, and in the
+  sidebar's folder tree), or press `Alt+↑` / `Alt+↓`. **Move to top** and **Move to bottom** are
+  in the context menu.
+- **Sort contents…** rewrites a folder's order by name, visits, last visit or date added.
+- **New bookmark…** adds a bookmark by hand, and **Move to…** can create the destination folder.
+- `Ctrl+Z` undoes the last change, up to 50 steps, now including renames and URL edits.
+- `Ctrl+C`, `Ctrl+X` and `Ctrl+V` copy, cut and paste bookmarks. Pasting text bookmarks the links
+  in it, and a link dropped from a page or the address bar is bookmarked where it lands.
+- **Remove extra copies…** in the Duplicates view keeps one bookmark per address; a duplicate's
+  menu has **Remove the other copy**.
+- Shelves reorder by drag in the sidebar.
+- **Open in incognito window** for bookmarks, selections and folders.
+- The popup can file the current page: **Bookmark this page in a folder…**.
+
 ## 1.2.0 — 2026-11-13
 
 - Sharing is now a choice per shelf: new shelves are Local, and **Share…** on a shelf syncs it

@@ -24,7 +24,7 @@ and why it asks for each permission.
 The summary is the `description` in [`extension/manifest.json`](../extension/manifest.json)
 (132 characters at most).
 
-### Description for 1.2.0
+### Description for 1.3.0
 
 Understand your bookmarks.
 
@@ -49,11 +49,16 @@ helps you clear out the rest, so your bookmarks work as a map to your informatio
 - Shelves are local by default. Share a shelf to sync it and its pins through your Chrome account.
 - On each computer, choose the shelves shown in the popup and the shelf that P pins to
 
+**Organize in place**
+- Drag to reorder bookmarks and folders, or sort a folder by name, visits or date
+- Add bookmarks by hand, cut, copy and paste, and drop links in from any page
+- Everything changes Chrome's own order, so the bookmarks bar follows
+
 **Clean up safely**
 - Filter with a small query language: `in:work host:github added:<2020 visited:>6mo is:dup`
 - Right-click any bookmark, folder or selection: open, copy, pin, rename, move, archive, delete
-- Archive, move or delete in bulk, with Undo
-- Duplicates and empty folders are found for you
+- Archive, move or delete in bulk, with Undo (Ctrl+Z)
+- Duplicates and empty folders are found for you; one click keeps a single bookmark per address
 
 **Never lose track**
 - A full log of every bookmark change, whether made in Chrome, synced from another device or made here
@@ -87,11 +92,16 @@ PIN WHAT MATTERS
 • Shelves are local by default. Share a shelf to sync it and its pins through your Chrome account.
 • On each computer, choose the shelves shown in the popup and the shelf that P pins to
 
+ORGANIZE IN PLACE
+• Drag to reorder bookmarks and folders, or sort a folder by name, visits or date
+• Add bookmarks by hand, cut, copy and paste, and drop links in from any page
+• Everything changes Chrome's own order, so the bookmarks bar follows
+
 CLEAN UP SAFELY
 • Filter with a small query language: in:work host:github added:<2020 visited:>6mo is:dup
 • Right-click any bookmark, folder or selection: open, copy, pin, rename, move, archive, delete
-• Archive, move or delete in bulk, with Undo
-• Duplicates and empty folders are found for you
+• Archive, move or delete in bulk, with Undo (Ctrl+Z)
+• Duplicates and empty folders are found for you; one click keeps a single bookmark per address
 
 NEVER LOSE TRACK
 • A full log of every bookmark change, whether made in Chrome, synced from another device or made here
@@ -135,7 +145,7 @@ they actually use, pin the important ones, clean up the rest, and keep a history
 | `storage` | Keeping shelves, the change log and visit counts. A shelf the user shares uses Chrome Sync for its name, order and pin references. |
 | `unlimitedStorage` | The change log (which keeps deleted items for restore) and the long-term visit record grow over time and can exceed the default 10 MB quota for large collections. |
 | `favicon` | Showing each site's icon next to its bookmark, from Chrome's local icon cache. |
-| `activeTab` | When you open the toolbar popup, reading the current tab's address and title to offer "Pin this page". Nothing is stored unless you choose it. |
+| `activeTab` | When you open the toolbar popup, reading the current tab's address and title to offer "Pin this page" and "Bookmark this page in a folder". Nothing is stored unless you choose one. |
 
 **Remote code:** none. All code ships in the package; there are no external scripts, no `eval`
 and no direct network requests. Shared shelves use Chrome’s built-in sync service.
