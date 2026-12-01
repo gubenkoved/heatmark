@@ -151,8 +151,13 @@ try {
     rowOf('O3').dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
     key('Delete'); await sleep(800);
     const afterDelete = await titles();
+    const cur = () => document.querySelector('.row.cur .t')?.textContent;
+    const curAfterDelete = cur();                                  // stays in place: the row below
     document.querySelector('.toast-act').click(); await sleep(1200);
     const afterUndo = await titles();
+    rowOf('O5').click(); key('Delete'); await sleep(800);
+    const curAfterLast = cur();                                    // last row gone: the row above
+    document.querySelector('.toast-act').click(); await sleep(1200);
 
     rowOf('O1').click(); key('p'); await sleep(700);              // O1 pinned
     rowOf('O4').dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
@@ -161,9 +166,10 @@ try {
     const { shelves } = await chrome.storage.local.get('shelves');
     const byTitle = Object.fromEntries((await chrome.bookmarks.getChildren('${ids.order}')).map((n) => [n.title, n.id]));
     const pinnedNow = shelves[0].items;
-    return { afterDelete, afterUndo, o1Pinned: pinnedNow.includes(byTitle.O1), o4Pinned: pinnedNow.includes(byTitle.O4) };
+    return { afterDelete, afterUndo, curAfterDelete, curAfterLast, o1Pinned: pinnedNow.includes(byTitle.O1), o4Pinned: pinnedNow.includes(byTitle.O4) };
   `);
   check('undo after deleting several items restores their order', o.afterDelete === 'O1,O4,O5' && o.afterUndo === 'O1,O2,O3,O4,O5', `${o.afterDelete} → ${o.afterUndo}`);
+  check('the cursor stays in place when its row is deleted', o.curAfterDelete === 'O4' && o.curAfterLast === 'O4', `${o.curAfterDelete}, last: ${o.curAfterLast}`);
   check('undoing a mixed pin keeps items that were already pinned', o.o1Pinned && !o.o4Pinned, `O1=${o.o1Pinned} O4=${o.o4Pinned}`);
 
   // import a file "from another computer": different ids, matched by URL; twice = no duplicates

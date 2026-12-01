@@ -293,10 +293,15 @@ function rowHTML(r, i, mode) {
 
 export function renderList() {
   const { mode, rows } = buildRows();
+  const prevRows = S.rows, sameList = S.rowsKey === `${routeKey(S.route)}|${S.q}`;
   S.mode = mode;
   S.rows = rows;
   S.rowIndex = new Map(rows.map((r, i) => [r.id, i]));
-  if (S.cursor && !S.rowIndex.has(S.cursor)) S.cursor = null;
+  S.rowsKey = `${routeKey(S.route)}|${S.q}`;
+  if (S.cursor && !S.rowIndex.has(S.cursor)) {
+    S.cursor = sameList ? survivorNear(prevRows, S.cursor) : null;
+    S.anchor = S.cursor;
+  }
   for (const el of [E.list, E.colhead]) {
     el.classList.toggle('flat', mode === 'flat');
     el.classList.toggle('nospark', noSpark());
@@ -307,6 +312,16 @@ export function renderList() {
     return;
   }
   E.list.innerHTML = rows.map((r, i) => rowHTML(r, i, mode)).join('');
+}
+
+// When the cursor's row leaves the list (archived, deleted, moved away), the cursor stays in
+// place: on the first row below it that is still listed, or above it at the end of the list.
+function survivorNear(prevRows, id) {
+  const i = prevRows.findIndex((r) => r.id === id);
+  if (i < 0) return null;
+  for (let j = i + 1; j < prevRows.length; j++) if (S.rowIndex.has(prevRows[j].id)) return prevRows[j].id;
+  for (let j = i - 1; j >= 0; j--) if (S.rowIndex.has(prevRows[j].id)) return prevRows[j].id;
+  return null;
 }
 
 function emptyText() {

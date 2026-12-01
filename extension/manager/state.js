@@ -53,6 +53,7 @@ export const S = {
   mode: 'tree',
   rows: [],
   rowIndex: new Map(),
+  rowsKey: null, // the route and filter S.rows was built for
   cursor: null,
   anchor: null,
   selected: new Set(),
