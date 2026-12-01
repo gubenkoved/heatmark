@@ -142,6 +142,26 @@ try {
   check('right-click shows the app context menu', !r.nativeMenu && ['Open in new tab', 'Copy link', 'Move to…', 'Delete'].every((x) => r.menuItems.includes(x)), r.menuItems.join(', '));
   check('undo restores a deleted bookmark and marks the log entry', r.undone && r.undoMarked, `undone=${r.undone} marked=${r.undoMarked}`);
 
+  // another computer archived: the Archive folder arrives by sync, but this one never recorded it
+  const ar = await evaluate(cdp, mgr, `${HELPERS}
+    const { archiveFolderId } = await chrome.storage.local.get('archiveFolderId');
+    const [root] = await chrome.bookmarks.getTree();
+    const other = root.children.find((c) => c.folderType === 'other' || c.id === '2');
+    const b = await chrome.bookmarks.create({ parentId: other.id, title: 'Archived elsewhere', url: 'https://example.com/elsewhere' });
+    await chrome.storage.local.remove('archiveFolderId');
+    await sleep(900);
+    await chrome.bookmarks.move(b.id, { parentId: archiveFolderId });
+    await sleep(1200);
+    const log = Object.values(await chrome.storage.local.get(null)).filter((e) => e?.id === b.id && e.kind !== 'created');
+    await chrome.storage.local.remove('archiveFolderId'); // the manager finds it on its own too
+    return {
+      kinds: log.map((e) => e.kind).join(','),
+      archived: (await (await import('./lib/model.js')).loadModel()).idx.urls.filter((e) => e.inArchive).map((e) => e.node.title).sort().join(','),
+      recorded: (await chrome.storage.local.get('archiveFolderId')).archiveFolderId === archiveFolderId,
+    };
+  `);
+  check('an Archive folder synced from another computer is recognized', ar.kinds === 'archived' && ar.archived === 'Archived elsewhere,Example B' && ar.recorded, JSON.stringify(ar));
+
   // multi-item undo keeps the order; undoing a mixed pin only reverses what changed
   await evaluate(cdp, mgr, `location.hash = '#folder:${ids.order}'; return 1;`);
   await sleep(500);

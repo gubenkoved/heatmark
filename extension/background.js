@@ -3,7 +3,7 @@
 //  - records visits to bookmarked URLs from Chrome history, long-term, and honors history deletions
 //  - owns every shelf write, so pages and the worker never overwrite each other
 
-import { getRoot, getOtherRootId, pathOf, slim, countUrls, restoreNode } from './lib/bm.js';
+import { findArchiveFolder, getRoot, getOtherRootId, pathOf, slim, countUrls, restoreNode } from './lib/bm.js';
 import {
   appendLog, flushSharedShelves, logEntries, logFrom, migrateShelfPreferences, shelfOps,
 } from './lib/store.js';
@@ -203,7 +203,7 @@ chrome.bookmarks.onMoved.addListener((id, info) =>
   work(async () => {
     if (info.parentId === info.oldParentId) return; // reorder within a folder: not worth logging
     const node = await nodeOf(id);
-    const { archiveFolderId } = await chrome.storage.local.get('archiveFolderId');
+    const archiveFolderId = await findArchiveFolder();
     const kind =
       info.parentId === archiveFolderId ? 'archived' : info.oldParentId === archiveFolderId ? 'unarchived' : 'moved';
     await appendLog({

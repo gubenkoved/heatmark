@@ -1,6 +1,6 @@
 // Loads bookmarks + activity + shelves into one derived model shared by popup and manager.
 
-import { getRoot, indexTree, normUrl, host, displayUrl } from './bm.js';
+import { findArchiveFolder, getRoot, indexTree, normUrl, host, displayUrl } from './bm.js';
 import { SHELF_KEYS, shelfState, logFrom } from './store.js';
 import { lastDays, visitDays, DAY } from './activity.js';
 
@@ -10,7 +10,9 @@ export async function loadModel({ withLog = false } = {}) {
   const st = withLog
     ? await chrome.storage.local.get(null)
     : await chrome.storage.local.get(['act', ...SHELF_KEYS, 'trackingSince', 'archiveFolderId', 'actSyncedAt']);
-  const idx = indexTree(await getRoot(), st.archiveFolderId);
+  const root = await getRoot();
+  st.archiveFolderId = await findArchiveFolder(root);
+  const idx = indexTree(root, st.archiveFolderId);
   const act = st.act || {};
   const now = Date.now();
   const keys = lastDays(SPAN, now);

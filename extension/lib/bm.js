@@ -16,28 +16,38 @@ function isOtherRoot(n) {
 // `localOnly`, a device-only folder when this profile has one: a profile with Chrome Sync
 // on keeps a single, synced set of folders.
 export async function getOtherRootId(localOnly = false) {
-  const root = await getRoot();
+  return otherRoot(await getRoot(), localOnly).id;
+}
+
+function otherRoot(root, localOnly = false) {
   const others = root.children.filter(isOtherRoot);
   const local = localOnly && (others.find((node) => node.syncing === false)
     || root.children.find((node) => node.folderType === 'bookmarks-bar' && node.syncing === false));
-  const pick = local || others.find((n) => n.syncing) || others[0] || root.children[root.children.length - 1];
-  return pick.id;
+  return local || others.find((n) => n.syncing) || others[0] || root.children[root.children.length - 1];
 }
 
 // Archive = a plain folder inside "Other bookmarks". Non-destructive, still synced.
-export async function ensureArchiveFolder() {
+// The folder this computer recorded, or else an "Archive" folder already in Other bookmarks,
+// which is then recorded: another computer may have made it and synced it here. null if none.
+export async function findArchiveFolder(root = null) {
   const { archiveFolderId } = await chrome.storage.local.get('archiveFolderId');
   if (archiveFolderId) {
     try {
       const [n] = await chrome.bookmarks.get(archiveFolderId);
       if (n && !n.url) return n.id;
-    } catch { /* deleted — recreate below */ }
+    } catch { /* deleted: look it up again */ }
   }
-  const otherId = await getOtherRootId();
-  const children = await chrome.bookmarks.getChildren(otherId);
-  const folder =
-    children.find((c) => !c.url && c.title === ARCHIVE_TITLE) ||
-    (await chrome.bookmarks.create({ parentId: otherId, title: ARCHIVE_TITLE }));
+  root ??= await getRoot();
+  const found = (otherRoot(root).children || []).find((c) => !c.url && c.title === ARCHIVE_TITLE);
+  if (!found) return null;
+  await chrome.storage.local.set({ archiveFolderId: found.id });
+  return found.id;
+}
+
+export async function ensureArchiveFolder() {
+  const id = await findArchiveFolder();
+  if (id) return id;
+  const folder = await chrome.bookmarks.create({ parentId: await getOtherRootId(), title: ARCHIVE_TITLE });
   await chrome.storage.local.set({ archiveFolderId: folder.id });
   return folder.id;
 }
