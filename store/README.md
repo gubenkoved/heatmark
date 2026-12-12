@@ -24,7 +24,7 @@ and why it asks for each permission.
 The summary is the `description` in [`extension/manifest.json`](../extension/manifest.json)
 (132 characters at most).
 
-### Description for 1.3.1
+### Description for 1.4.0
 
 Understand your bookmarks.
 
@@ -50,6 +50,8 @@ helps you clear out the rest, so your bookmarks work as a map to your informatio
 - On each computer, choose the shelves shown in the popup and the shelf that P pins to
 
 **Organize in place**
+- Switch between a folder tree and a flat sortable list in All bookmarks and any folder
+- Customize every table: show or hide columns (including dedicated URL, 90d, Total and Shelves), drag to reorder and resize
 - Drag to reorder bookmarks and folders, or sort a folder by name, visits or date
 - Add bookmarks by hand, cut, copy and paste, and drop links in from any page
 - Everything changes Chrome's own order, so the bookmarks bar follows
@@ -93,6 +95,8 @@ PIN WHAT MATTERS
 • On each computer, choose the shelves shown in the popup and the shelf that P pins to
 
 ORGANIZE IN PLACE
+• Switch between a folder tree and a flat sortable list in All bookmarks and any folder
+• Customize every table: show or hide columns (including dedicated URL, 90d, Total and Shelves), drag to reorder and resize
 • Drag to reorder bookmarks and folders, or sort a folder by name, visits or date
 • Add bookmarks by hand, cut, copy and paste, and drop links in from any page
 • Everything changes Chrome's own order, so the bookmarks bar follows

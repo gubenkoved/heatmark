@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.0 — 2026-12-12
+
+- Customizable columns across all bookmark tables: right-click any column header (or click the
+  columns button) to show or hide **URL**, **Folder**, **90 days**, **30d**, **90d**, **Total**,
+  **Visited**, **Added** and **Shelves**, drag headers to reorder them, and drag dividers to
+  resize (taking space from **Name**, with double-click auto-fit and `Esc` cancel).
+- Enabling the **URL** column moves addresses out of **Name** into their own resizable column.
+  Widening **Added** or **Visited** switches from relative age to full dates; widening **Folder**
+  shows the full path.
+- **Tree | Flat** toggle (and `V` shortcut) in **All bookmarks** and every folder view lets you
+  list bookmarks flat across subfolders with the **Folder** column and full sorting and filtering.
+
 ## 1.3.1 — 2026-12-01
 
 - After archiving, deleting or moving the row under the cursor, the cursor stays in place: on the
