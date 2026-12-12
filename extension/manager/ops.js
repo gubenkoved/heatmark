@@ -11,6 +11,7 @@ import {
 import { buildExport, looksLikeExport, summarize as summarizeExport } from '../lib/transfer.js';
 import { h, lsClear, lsSet, plural, toast, openLink } from '../lib/ui.js';
 import { pal } from '../manager.js';
+import { resetColumnCache } from './columns.js';
 import { renderDetail } from './detail.js';
 import { cmpRows, entryRow, folderRow, render, renderStatus, rowEl, setCursor, syncRowClasses } from './list.js';
 import { E, KINDS, S, go, inFolder, withBusy } from './state.js';
@@ -384,6 +385,7 @@ export function reveal(target, { inTree = false } = {}) {
   const rootK = `folder:${m.idx.root.id}`;
   const visible = S.route.kind !== 'activity' && S.rowIndex.has(node.id) && (!inTree || S.mode === 'tree');
   if (!visible || inTree) {
+    if (inTree && S.folderMode !== 'tree') { S.folderMode = 'tree'; lsSet('folderMode', 'tree'); }
     if (location.hash.slice(1) !== rootK) { location.hash = rootK; S.route = { kind: 'folder', id: m.idx.root.id }; }
     S.q = ''; S.pq = parseQuery(''); E.filter.value = '';
     render();
@@ -588,6 +590,8 @@ export async function deleteAllStoredData() {
   await withBusy(async () => {
     await resetAll();
     lsClear();
+    S.folderMode = 'tree';
+    resetColumnCache();
     S.expanded = new Set(S.m.idx.root.children.map((c) => c.id));
     S.sideOpen.clear();
     S.sideClosed.clear();

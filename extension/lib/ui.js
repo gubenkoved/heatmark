@@ -80,7 +80,7 @@ export function sparkSVG(days, { w = 60, h = 14, bins = 30 } = {}) {
     if (b[j] > max) max = b[j];
   }
   const base = `<path class="sp-base" d="M0 ${h - 0.5}H${w}"/>`;
-  if (!max) return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${base}</svg>`;
+  if (!max) return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${base}</svg>`;
   const bw = w / bins;
   let d = '';
   for (let i = 0; i < bins; i++) {
@@ -88,7 +88,7 @@ export function sparkSVG(days, { w = 60, h = 14, bins = 30 } = {}) {
     const bh = Math.max(2, (Math.sqrt(b[i]) / Math.sqrt(max)) * h);
     d += `M${(i * bw).toFixed(1)} ${h}h${Math.max(1, bw - 0.8).toFixed(1)}v${(-bh).toFixed(1)}h${(-Math.max(1, bw - 0.8)).toFixed(1)}z`;
   }
-  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${base}<path class="sp-bar" d="${d}"/></svg>`;
+  return `<svg class="spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none">${base}<path class="sp-bar" d="${d}"/></svg>`;
 }
 
 // Larger daily bar chart for the detail pane, with a tick per month start.

@@ -1,7 +1,7 @@
 // Context menus: one open at a time, keyboard navigable, kept inside the viewport.
 //
 //   openMenu(items, { x, y, onClose? })
-//   items: { label, key?, danger?, disabled?, run } | { header } | '-' (separator) | falsy (skipped)
+//   items: { label, key?, danger?, disabled?, checked?, keepOpen?, run } | { header } | '-' (separator) | falsy (skipped)
 
 import { h } from './ui.js';
 
@@ -24,10 +24,23 @@ export function openMenu(items, { x, y, onClose }) {
       continue;
     }
     if (it.header) { el.append(h('div', { class: 'menu-h' }, it.header)); continue; }
+    const hasCheck = 'checked' in it;
+    const chk = hasCheck ? h('span', { class: 'menu-chk' + (it.checked ? ' on' : ''), 'aria-hidden': 'true' }, it.checked ? '✓' : '') : null;
     const b = h('button', {
-      type: 'button', role: 'menuitem', class: 'menu-i' + (it.danger ? ' danger' : ''), disabled: !!it.disabled,
-      onclick: () => { close(); it.run?.(); },
-    }, h('span', { class: 'menu-l' }, it.label), it.key ? h('kbd', {}, it.key) : null);
+      type: 'button', role: hasCheck ? 'menuitemcheckbox' : 'menuitem',
+      'aria-checked': hasCheck ? String(!!it.checked) : null,
+      class: 'menu-i' + (it.danger ? ' danger' : ''), disabled: !!it.disabled,
+      onclick: () => {
+        if (!it.keepOpen) close();
+        const res = it.run?.();
+        if (it.keepOpen && hasCheck && chk) {
+          const next = typeof res === 'boolean' ? res : b.getAttribute('aria-checked') !== 'true';
+          b.setAttribute('aria-checked', String(next));
+          chk.classList.toggle('on', next);
+          chk.textContent = next ? '✓' : '';
+        }
+      },
+    }, chk, h('span', { class: 'menu-l' }, it.label), it.key ? h('kbd', {}, it.key) : null);
     buttons.push(b);
     el.append(b);
   }

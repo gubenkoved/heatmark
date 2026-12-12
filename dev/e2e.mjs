@@ -631,6 +631,168 @@ try {
   check('shared pins follow URL edits and survive delete with restore', shared.urlEdit && shared.deleted && shared.restoredPin);
   check('local reset clears profile preferences and preserves shared shelves', shared.resetStayedLocal);
 
+  // Tree <-> Flat toggle on All bookmarks & folders + customizable, resizable, reorderable columns.
+  await cdp.send('Emulation.setDeviceMetricsOverride', { mobile: false, deviceScaleFactor: 1, width: 1600, height: 900 }, mgr);
+  await sleep(100);
+  const tbl = await evaluate(cdp, mgr, `${HELPERS}
+    const colsNow = () => [...document.querySelectorAll('#colhead .ch')].map((el) => el.dataset.col);
+    const colWidth = (id) => Math.round(document.querySelector('#colhead .ch[data-col="' + id + '"]').getBoundingClientRect().width);
+    const clickMenu = (label) => {
+      const b = [...document.querySelectorAll('.menu .menu-i')].find((el) => el.querySelector('.menu-l')?.textContent === label);
+      b?.click();
+      return !!b;
+    };
+    const closeMenuEsc = () => document.querySelector('.menu')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+    location.hash = '#folder:0';
+    await sleep(250);
+    const startCols = colsNow();
+    const treeHasFolders = document.querySelectorAll('.row.is-folder').length > 0;
+    const inlineUrlInTree = !!document.querySelector('.row:not(.is-folder) .c-name .u');
+
+    // Toggle All bookmarks to Flat via header button
+    document.querySelector('[data-act="mode-flat"]').click();
+    await sleep(150);
+    const flatNoFolders = document.querySelectorAll('.row.is-folder').length === 0 && document.querySelectorAll('.row').length > 0;
+    const flatCols = colsNow();
+    const flatHasPath = flatCols.includes('path') && !startCols.includes('path');
+
+    // Sort by Added in Flat mode
+    document.querySelector('#colhead .ch[data-col="added"] .ch-btn').click();
+    await sleep(100);
+    const addedArrowDesc = document.querySelector('#colhead .ch[data-col="added"] .ch-l').textContent.includes('↓');
+
+    // Keyboard shortcut V switches back to Tree and back to Flat
+    key('v');
+    await sleep(100);
+    const vToTree = document.querySelectorAll('.row.is-folder').length > 0;
+    key('v');
+    await sleep(100);
+    const vToFlat = document.querySelectorAll('.row.is-folder').length === 0;
+
+    // Open column chooser via button; menu stays open on checkable toggles (keepOpen)
+    document.querySelector('[data-col-cfg]').click();
+    await sleep(80);
+    const nameDisabled = [...document.querySelectorAll('.menu .menu-i')].find((el) => el.querySelector('.menu-l')?.textContent === 'Name')?.disabled === true;
+    clickMenu('URL');
+    await sleep(80);
+    const menuStayedOpen = !!document.querySelector('.menu');
+    clickMenu('Total');
+    await sleep(80);
+    closeMenuEsc();
+
+    const colsWithUrl = colsNow();
+    const urlEnabled = colsWithUrl.includes('url') && colsWithUrl.includes('total');
+    const inlineUrlHidden = !document.querySelector('.row:not(.is-folder) .c-name .u');
+    const urlCellPresent = !!document.querySelector('.row:not(.is-folder) .c-url')?.textContent;
+
+    // Resize URL column by dragging its left handle leftward (taking width from Name)
+    const nameBefore = colWidth('name');
+    const urlBefore = colWidth('url');
+    const handle = document.querySelector('#colhead [data-resize="url"]');
+    const hr = handle.getBoundingClientRect();
+    handle.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: hr.left + 6, clientY: hr.top + 10, pointerId: 1 }));
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: hr.left + 6 - 80, clientY: hr.top + 10, pointerId: 1 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: hr.left + 6 - 80, clientY: hr.top + 10, pointerId: 1 }));
+    await sleep(80);
+    const nameAfter = colWidth('name');
+    const urlAfter = colWidth('url');
+    const resizedFromName = Math.abs((urlAfter - urlBefore) - 80) <= 2 && Math.abs((nameBefore - nameAfter) - 80) <= 2;
+
+    // Escape during resize cancels and restores previous width
+    const h2 = document.querySelector('#colhead [data-resize="url"]');
+    const hr2 = h2.getBoundingClientRect();
+    h2.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: hr2.left + 6, clientY: hr2.top + 10, pointerId: 2 }));
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: hr2.left + 6 - 60, clientY: hr2.top + 10, pointerId: 2 }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await sleep(80);
+    const cancelRestored = Math.abs(colWidth('url') - urlAfter) <= 1;
+
+    // Double-click Added resize handle auto-fits it to show calendar date (shortDate)
+    const addedBeforeText = document.querySelector('.row .c-date:last-of-type')?.textContent || '';
+    const addedHandle = document.querySelector('#colhead [data-resize="added"]');
+    addedHandle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await sleep(100);
+    const addedWidthAfter = colWidth('added');
+    const addedColIdx = colsNow().indexOf('added');
+    const addedAfterText = document.querySelector('.row')?.children[addedColIdx]?.textContent || '';
+    const addedExpandedDate = addedWidthAfter >= 96 && /[A-Za-z]{3}\\s+\\d+,\\s+\\d{4}/.test(addedAfterText);
+
+    // Reorder URL column to the left of Name via pointer drag; its handle flips to right edge
+    const urlCh = document.querySelector('#colhead .ch[data-col="url"]');
+    const nameCh = document.querySelector('#colhead .ch[data-col="name"]');
+    const ur = urlCh.getBoundingClientRect();
+    const nr = nameCh.getBoundingClientRect();
+    urlCh.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: ur.left + 20, clientY: ur.top + 10, pointerId: 3 }));
+    window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: nr.left + 5, clientY: nr.top + 10, pointerId: 3 }));
+    window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: nr.left + 5, clientY: nr.top + 10, pointerId: 3 }));
+    await sleep(100);
+    const reorderedCols = colsNow();
+    const urlBeforeName = reorderedCols[0] === 'url' && reorderedCols[1] === 'name';
+    const flippedHandle = document.querySelector('#colhead [data-resize="url"]')?.dataset.side === 'right';
+
+    // Shared width carries over to Recent view, while Tree preset stays clean without Folder
+    location.hash = '#view:recent';
+    await sleep(200);
+    const recentWidthKept = colsNow().includes('url') && Math.abs(colWidth('url') - urlAfter) <= 2;
+    const recentDefaultArrow = document.querySelector('#colhead .ch[data-col="last"] .ch-l')?.textContent.includes('↓');
+
+    // Return to All bookmarks and check reload persistence
+    location.hash = '#folder:0';
+    await sleep(200);
+    return {
+      treeHasFolders, inlineUrlInTree, flatNoFolders, flatHasPath, addedArrowDesc, vToTree, vToFlat,
+      nameDisabled, menuStayedOpen, urlEnabled, inlineUrlHidden, urlCellPresent,
+      resizedFromName, nameBefore, nameAfter, urlBefore, urlAfter,
+      cancelRestored, addedBeforeText, addedAfterText, addedWidthAfter, addedExpandedDate,
+      urlBeforeName, flippedHandle, recentWidthKept, recentDefaultArrow,
+    };
+  `);
+  check('All bookmarks toggles between Tree and Flat, showing Folder column and sorting by Added',
+    tbl.treeHasFolders && tbl.flatNoFolders && tbl.flatHasPath && tbl.addedArrowDesc && tbl.vToTree && tbl.vToFlat, JSON.stringify(tbl));
+  check('enabling URL moves addresses out of Name into a dedicated column; Name stays locked',
+    tbl.inlineUrlInTree && tbl.nameDisabled && tbl.menuStayedOpen && tbl.urlEnabled && tbl.inlineUrlHidden && tbl.urlCellPresent, JSON.stringify(tbl));
+  check('resizing a column takes width from Name, Escape cancels, and double-click auto-fits dates',
+    tbl.resizedFromName && tbl.cancelRestored && tbl.addedExpandedDate, JSON.stringify(tbl));
+  check('dragging column headers reorders columns, flips handle side left of Name, and shares widths across views',
+    tbl.urlBeforeName && tbl.flippedHandle && tbl.recentWidthKept && tbl.recentDefaultArrow, JSON.stringify(tbl));
+
+  // Verify persistence across full page reload, Show in folder switching back to Tree, and Reset columns
+  await cdp.send('Page.reload', {}, mgr);
+  await sleep(1000);
+  const afterReload = await evaluate(cdp, mgr, `${HELPERS}
+    const colsNow = () => [...document.querySelectorAll('#colhead .ch')].map((el) => el.dataset.col);
+    const colWidth = (id) => Math.round(document.querySelector('#colhead .ch[data-col="' + id + '"]').getBoundingClientRect().width);
+    const persistedFlat = document.querySelectorAll('.row.is-folder').length === 0 && document.querySelectorAll('.row').length > 0;
+    const persistedCols = colsNow();
+    const persistedOrderAndWidth = persistedCols[0] === 'url' && persistedCols[1] === 'name' && Math.abs(colWidth('url') - ${tbl.urlAfter}) <= 2;
+
+    // Right-click a column header and Reset columns to default
+    const urlCh = document.querySelector('#colhead .ch[data-col="url"]');
+    const r = urlCh.getBoundingClientRect();
+    urlCh.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 10 }));
+    await sleep(80);
+    const resetBtn = [...document.querySelectorAll('.menu .menu-i')].find((el) => el.querySelector('.menu-l')?.textContent === 'Reset columns to default');
+    resetBtn?.click();
+    await sleep(100);
+    const resetCols = colsNow();
+    const restoredInlineUrl = !resetCols.includes('url') && !!document.querySelector('.row:not(.is-folder) .c-name .u');
+
+    // "Show in folder" from a flat row switches back to Tree mode
+    const firstRow = document.querySelector('.row');
+    const rr = firstRow.getBoundingClientRect();
+    firstRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: rr.left + 30, clientY: rr.top + 10 }));
+    await sleep(80);
+    const showInFolder = [...document.querySelectorAll('.menu .menu-i')].find((el) => el.querySelector('.menu-l')?.textContent === 'Show in folder');
+    showInFolder?.click();
+    await sleep(150);
+    const switchedToTree = document.querySelectorAll('.row.is-folder').length > 0 && !!document.querySelector('.row.cur');
+
+    return { persistedFlat, persistedOrderAndWidth, resetCols, restoredInlineUrl, switchedToTree };
+  `);
+  check('flat mode, column order, visibility and widths persist across reload, reset cleanly, and Show in folder returns to Tree',
+    afterReload.persistedFlat && afterReload.persistedOrderAndWidth && afterReload.restoredInlineUrl && afterReload.switchedToTree, JSON.stringify(afterReload));
+
   await openPage(cdp, `chrome-extension://${EXT_ID}/popup.html`);
   await sleep(800);
   check('no page errors', cdp.pageErrors.length === 0, cdp.pageErrors.join(' | '));

@@ -1,11 +1,12 @@
 // Context menus for bookmarks, selections, folders, shelves and empty space.
 
-import { openMenu } from '../lib/menu.js';
+import { below, openMenu } from '../lib/menu.js';
 import { moveShelf, setDefaultShelf } from '../lib/store.js';
 import { openLink } from '../lib/ui.js';
 import { clipSet, opPaste, spotAfter, spotHere } from './clip.js';
+import { columnMenu } from './columns.js';
 import { targets } from './detail.js';
-import { toggleFolder } from './list.js';
+import { setFolderMode, toggleFolder } from './list.js';
 import {
   canShift, changeShelfStorage, collapseAll, copyText, editUrl, expandAll, extraCopies, linksUnder, markdownLink,
   newBookmark, newFolder, newShelf, opArchive, opDedupe, opDelete, opPin, opShift, opUnarchive,
@@ -144,8 +145,10 @@ export function listMenu() {
     r.kind === 'shelf' && { label: 'Rename shelf…', run: () => renameShelfInline(r.id) },
     S.rows.length && { label: 'Select all', key: 'Ctrl A', run: selectAll },
     '-',
+    r.kind === 'folder' && { label: S.mode === 'tree' ? 'Show as flat list' : 'Show as folder tree', key: 'V', run: () => setFolderMode(S.mode === 'tree' ? 'flat' : 'tree') },
     S.mode === 'tree' && { label: 'Expand all', run: expandAll },
     S.mode === 'tree' && { label: 'Collapse all', run: collapseAll },
+    { label: 'Customize columns…', run: () => openMenu(columnMenu(null), below(E.colhead)) },
   ];
 }
 

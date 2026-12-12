@@ -51,6 +51,7 @@ export const S = {
   sideClosed: new Set(lsGet('sideClosed', [])),
   sort: { key: 'manual', dir: -1 },
   mode: 'tree',
+  folderMode: lsGet('folderMode', 'tree') === 'flat' ? 'flat' : 'tree',
   rows: [],
   rowIndex: new Map(),
   rowsKey: null, // the route and filter S.rows was built for

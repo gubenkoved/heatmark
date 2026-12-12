@@ -9,8 +9,9 @@ import { togglePins } from './lib/store.js';
 import { installTooltips } from './lib/tooltip.js';
 import { installFaviconFallback, openLink } from './lib/ui.js';
 import { toggleHelp } from './manager/input.js'; // importing input.js also registers the page's event handlers
+import { resetColumns } from './manager/columns.js';
 import { openSettings } from './manager/settings.js';
-import { renderSync } from './manager/list.js';
+import { renderSync, setFolderMode } from './manager/list.js';
 import { entryMenu, folderMenu } from './manager/menus.js';
 import {
   collapseAll, deleteAllStoredData, expandAll, exportJSON, importJSON, newBookmark, newFolder, newShelf,
@@ -47,6 +48,12 @@ export const pal = createPalette({
         { name: 'Undo', hint: 'Ctrl Z', run: undoLast },
         { name: 'Expand all folders', run: expandAll },
         { name: 'Collapse all folders', run: collapseAll },
+        ...(S.route.kind === 'folder' ? [{
+          name: S.mode === 'tree' ? 'Switch to flat list' : 'Switch to folder tree',
+          hint: 'V',
+          run: () => setFolderMode(S.mode === 'tree' ? 'flat' : 'tree'),
+        }] : []),
+        { name: 'Reset table columns', hint: 'restore default columns and widths', run: () => resetColumns() },
         { name: 'Export JSON', hint: 'log, activity, shelves, bookmarks', run: exportJSON },
         { name: 'Import JSON…', hint: 'merge an export from another install', run: importJSON },
         { name: 'Settings', hint: 'Quick Access and default pin shelf', run: openSettings },

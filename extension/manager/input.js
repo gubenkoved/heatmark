@@ -8,10 +8,11 @@ import { debounce, esc, lsSet, openLink, plural, toast } from '../lib/ui.js';
 import { pal } from '../manager.js';
 import { renderActivity, renderTimeline } from './activity.js';
 import { addLinks, clearCut, clipSet, opPaste, parseLinks } from './clip.js';
+import { COLUMNS, columnMenu, initColumns, wasHeaderInteraction } from './columns.js';
 import { curRow, renderDetail, targets } from './detail.js';
 import {
-  render, renderHead, renderList, renderSide, renderStatus, rowEl,
-  setCursor, syncRowClasses, toggleFolder,
+  effectiveSort, render, renderHead, renderList, renderSide, renderStatus, rowEl,
+  setCursor, setFolderMode, syncRowClasses, toggleFolder,
 } from './list.js';
 import { entryMenu, folderMenu, listMenu, shelfMenu, showRowMenu } from './menus.js';
 import {
@@ -55,6 +56,7 @@ function renderHelp() {
     ['Ctrl Z', 'Undo the last change'],
     ['1 – 9', 'Go to shelf'],
     ['G A · G L', 'Go to All bookmarks / Activity & log'],
+    ['V', 'Switch between folder tree and flat list'],
     ['/', 'Filter the list'],
     ['Esc', 'Clear selection, then the filter'],
   ];
@@ -98,15 +100,32 @@ E.filter.addEventListener('input', debounce(() => {
   renderStatus();
 }, 100));
 
+initColumns({ onRender: (opts) => { renderList(opts); syncRowClasses(); } });
+
 E.colhead.addEventListener('click', (ev) => {
+  if (wasHeaderInteraction() || ev.target.closest('[data-resize]')) return;
+  const cfgBtn = ev.target.closest('[data-col-cfg]');
+  if (cfgBtn) {
+    openMenu(columnMenu(null), below(cfgBtn));
+    return;
+  }
   const b = ev.target.closest('[data-sort]');
   if (!b) return;
   const key = b.dataset.sort;
-  const def = key === 'name' || key === 'path' ? 1 : -1;
-  if (S.sort.key !== key) S.sort = { key, dir: def };
+  const col = COLUMNS[b.dataset.col];
+  const def = col?.defaultDir ?? (key === 'name' || key === 'path' || key === 'url' || key === 'shelves' ? 1 : -1);
+  const eff = effectiveSort();
+  if (S.sort.key === 'manual' && eff.key === key) S.sort = { key, dir: -eff.dir };
+  else if (S.sort.key !== key) S.sort = { key, dir: def };
   else if (S.sort.dir === def) S.sort = { key, dir: -def };
   else S.sort = { key: 'manual', dir: -1 };
   render();
+});
+
+E.colhead.addEventListener('contextmenu', (ev) => {
+  ev.preventDefault();
+  const ch = ev.target.closest('.ch[data-col]');
+  openMenu(columnMenu(ch?.dataset.col || null), atPointer(ev));
 });
 
 E.list.addEventListener('mousedown', (ev) => { if (ev.button === 1) ev.preventDefault(); });
@@ -176,6 +195,8 @@ E.crumbs.addEventListener('click', (ev) => {
   const id = S.route.id;
   const s = S.m.shelves.find((x) => x.id === id);
   switch (b.dataset.act) {
+    case 'mode-tree': setFolderMode('tree'); break;
+    case 'mode-flat': setFolderMode('flat'); break;
     case 'folder-new':
       openMenu([
         { label: 'New bookmark…', run: () => newBookmark(id) },
@@ -391,6 +412,12 @@ document.addEventListener('keydown', (ev) => {
     case 'p': if (!mod) { ev.preventDefault(); opPin(targets()); } break;
     case 'P': ev.preventDefault(); pickShelf(targets()); break;
     case 'm': ev.preventDefault(); pickFolder(targets()); break;
+    case 'v':
+      if (!mod && !ev.altKey && S.route.kind === 'folder') {
+        ev.preventDefault();
+        setFolderMode(S.mode === 'tree' ? 'flat' : 'tree');
+      }
+      break;
     case 'Delete': case 'Backspace': ev.preventDefault(); opDelete(targets()); break;
     case 'e': case 'F2': {
       const inp = E.detail.querySelector('.d-title[data-edit]');

@@ -1,20 +1,35 @@
 // The sidebar, the header, the bookmark table (tree and flat views) and the status bar.
 
 import { dayKey } from '../lib/activity.js';
-import { shortPath } from '../lib/bm.js';
-import { matchEntry, mentionsArchive } from '../lib/query.js';
-import { ago, esc, favHTML, fullDate, lsSet, plural, shortDate, sparkSVG } from '../lib/ui.js';
+import { matchEntry, mentionsArchive, parseQuery } from '../lib/query.js';
+import { ago, esc, lsSet, plural, shortDate } from '../lib/ui.js';
 import { renderActivity } from './activity.js';
+import { applyGridTemplate, colheadHTML, computeLayout, rowCellsHTML, tableKind } from './columns.js';
 import { renderDetail } from './detail.js';
 import { E, S, VIEWS, inFolder, isEmptyFolder, routeKey } from './state.js';
 
 const METRIC = {
   name: (r) => (r.e ? r.e.lt : (r.f.node.title || '').toLowerCase()),
+  url: (r) => (r.e ? r.e.ldurl : ''),
   path: (r) => (r.e ? r.e.lpath : r.f.parentPathStr.toLowerCase()),
   v30: (r) => (r.e ? r.e.v30 : r.f.agg.v30),
+  v90: (r) => (r.e ? r.e.v90 : r.f.agg.v90),
+  total: (r) => (r.e ? r.e.total : r.f.agg.total),
   last: (r) => (r.e ? r.e.last : r.f.agg.last),
   added: (r) => (r.e ? r.e.added : r.f.node.dateAdded) || 0,
+  shelves: (r) => (r.e ? (S.m.pinnedIn.get(r.e.node.id) || []).map((s) => s.name).join(', ').toLowerCase() : ''),
 };
+
+export function effectiveSort() {
+  if (S.sort.key !== 'manual') return S.sort;
+  const r = S.route;
+  if (r.kind === 'folder' && !S.pq.empty) return { key: 'last', dir: -1 };
+  if (r.kind === 'view') {
+    const v = VIEWS[r.id];
+    return v.folders ? { key: 'path', dir: 1 } : v.sort;
+  }
+  return { key: 'manual', dir: -1 };
+}
 
 export function cmpRows(sort) {
   if (sort.key === 'dup') {
@@ -69,11 +84,13 @@ function buildRows() {
 
   if (r.kind === 'folder') {
     const f = m.idx.folderById.get(r.id) || m.idx.folderById.get(m.idx.root.id);
-    if (pq.empty) return { mode: 'tree', rows: treeRows(f.node), folder: f };
+    if (pq.empty && S.folderMode === 'tree') return { mode: 'tree', rows: treeRows(f.node), folder: f };
     const rows = m.idx.urls
       .filter((e) => inFolder(e, f) && (showArch || f.inArchive || !e.inArchive) && keep(e))
       .map((e) => entryRow(e));
-    return { mode: 'flat', rows: sortOr(rows, { key: 'last', dir: -1 }), folder: f };
+    if (!pq.empty) return { mode: 'flat', rows: sortOr(rows, { key: 'last', dir: -1 }), folder: f };
+    if (S.sort.key !== 'manual') rows.sort(cmpRows(S.sort));
+    return { mode: 'flat', rows, folder: f };
   }
   if (r.kind === 'shelf') {
     const shelf = m.shelves.find((s) => s.id === r.id);
@@ -204,7 +221,12 @@ export function renderHead() {
       parts.push(`<a href="#folder:${id}">${esc(n.title || '(untitled)')}</a>`);
     }
     crumbs = parts.join('<span class="sep">/</span>');
-    actions = `<span class="cr-acts"><button class="ghost sm" data-act="folder-new" type="button" data-tip="New bookmark or folder${f.depth === 0 ? ', in Other bookmarks' : ' here'}">+ New</button></span>`
+    actions = `<span class="cr-acts">`
+      + `<span class="mode-tog" role="group" aria-label="View mode">`
+      + `<button class="mt-b${S.mode === 'tree' ? ' on' : ''}" data-act="mode-tree" type="button" data-tip="Folder tree · V">Tree</button>`
+      + `<button class="mt-b${S.mode === 'flat' ? ' on' : ''}" data-act="mode-flat" type="button" data-tip="Flat list of bookmarks · V">Flat</button>`
+      + `</span>`
+      + `<button class="ghost sm" data-act="folder-new" type="button" data-tip="New bookmark or folder${f.depth === 0 ? ', in Other bookmarks' : ' here'}">+ New</button></span>`
       + (S.mode === 'tree' && S.sort.key === 'manual' && f.agg.count ? '<span class="cr-hint">drag rows or Alt ↑↓ to reorder</span>' : '');
   } else if (r.kind === 'shelf') {
     const s = m.shelves.find((x) => x.id === r.id);
@@ -234,84 +256,38 @@ export function renderHead() {
   E.filter.parentElement.hidden = r.kind === 'activity';
 }
 
-// Views where every bookmark is unvisited by definition: the activity column would always be empty.
-const noSpark = () => S.route.kind === 'view' && (S.route.id === 'unvisited' || S.route.id === 'stale' || S.route.id === 'empty');
-
-function colheadHTML(mode) {
-  const s = S.sort;
-  const col = (key, label, cls) => {
-    const isOn = s.key === key;
-    return `<button class="ch ${cls}${isOn ? ' on' : ''}" data-sort="${key}" type="button">${label}${isOn ? (s.dir > 0 ? ' ↑' : ' ↓') : ''}</button>`;
-  };
-  return col('name', 'Name', 'c-name')
-    + (mode === 'flat' ? col('path', 'Folder', 'c-path') : '')
-    + (noSpark() ? '' : `<span class="ch c-spark" title="Daily visits, last 90 days">90 days</span>`)
-    + col('v30', '30d', 'c-num')
-    + col('last', 'Visited', 'c-date')
-    + col('added', 'Added', 'c-date');
-}
-
-const RA_OPEN = '<button class="ra" data-ra="open" type="button" data-tip="Open in new tab"><i class="ico-open"></i></button>';
-
-const RA_MENU = '<button class="ra" data-ra="menu" type="button" data-tip="More actions · Shift F10"><i class="ico-more"></i></button>';
-
-const ROW_ACTS_LINK = `<span class="row-acts">${RA_OPEN}${RA_MENU}</span>`;
-
-const ROW_ACTS_FOLDER = `<span class="row-acts">${RA_MENU}</span>`;
-
-function rowHTML(r, i, mode) {
+function rowHTML(r, i, mode, layout) {
   const m = S.m;
   const cls = ['row'];
   if (r.folder) cls.push('is-folder');
   if (S.selected.has(r.id)) cls.push('sel');
   if (S.cursor === r.id) cls.push('cur');
   if (S.clip?.cut && S.clip.ids.has(r.id)) cls.push('cut');
-  const parts = r.e ? r.e.path : r.f.path.slice(0, -1);
-  const path = mode === 'flat' ? `<span class="c-path" title="${esc(parts.join(' / '))}">${esc(shortPath(parts))}</span>` : '';
-  const spark = (days, any) => (noSpark() ? '' : `<span class="c-spark">${any ? sparkSVG(days) : ''}</span>`);
-  if (r.folder) {
-    const a = r.f.agg;
-    return `<div class="${cls.join(' ')}" data-i="${i}" draggable="true" style="--d:${r.depth}">`
-      + `<span class="c-name">${mode === 'tree' ? `<span class="chev${r.open ? ' open' : ''}" data-chev></span>` : ''}<span class="ico-folder"></span>`
-      + `<span class="t">${esc(r.f.node.title || '(untitled)')}</span><span class="cnt">${a.count}</span>${ROW_ACTS_FOLDER}</span>${path}`
-      + `${spark(a.days, a.v90)}<span class="c-num">${a.v30 || ''}</span>`
-      + `<span class="c-date" title="${esc(fullDate(a.last))}">${ago(a.last, m.now)}</span>`
-      + `<span class="c-date" title="${esc(fullDate(r.f.node.dateAdded))}">${ago(r.f.node.dateAdded, m.now)}</span></div>`;
-  }
-  const e = r.e, n = e.node;
-  if (e.inArchive && !(S.route.kind === 'view' && S.route.id === 'archive') && !m.idx.folderById.get(S.route.id)?.inArchive) cls.push('dim');
-  const pins = m.pinnedIn.get(n.id);
-  return `<div class="${cls.join(' ')}" data-i="${i}" draggable="true" style="--d:${r.depth}">`
-    + `<span class="c-name">${mode === 'tree' ? '<span class="chev none"></span>' : ''}${favHTML(n.url)}`
-    + `<span class="t">${esc(n.title || e.durl)}</span><span class="u">${n.title ? esc(e.durl) : ''}</span>`
-    + `${m.dupKey.has(n.id) ? '<span class="tag">dup</span>' : ''}`
-    + `${pins ? `<i class="pin-dot" title="${esc(pins.map((s) => s.name).join(', '))}"></i>` : ''}${ROW_ACTS_LINK}</span>${path}`
-    + `${spark(e.days, true)}<span class="c-num">${e.v30 || ''}</span>`
-    + `<span class="c-date" title="${esc(e.last ? fullDate(e.last) : 'No recorded visit')}">${ago(e.last, m.now) || '<i class="never">—</i>'}</span>`
-    + `<span class="c-date" title="${esc(fullDate(e.added))}">${ago(e.added, m.now)}</span></div>`;
+  if (r.e && r.e.inArchive && !(S.route.kind === 'view' && S.route.id === 'archive') && !m.idx.folderById.get(S.route.id)?.inArchive) cls.push('dim');
+  return `<div class="${cls.join(' ')}" data-i="${i}" draggable="true" style="--d:${r.depth}">${rowCellsHTML(r, mode, layout)}</div>`;
 }
 
-export function renderList() {
+export function renderList({ keepHead = false } = {}) {
   const { mode, rows } = buildRows();
-  const prevRows = S.rows, sameList = S.rowsKey === `${routeKey(S.route)}|${S.q}`;
+  const nextKey = `${routeKey(S.route)}|${mode}|${S.q}`;
+  const prevRows = S.rows, sameList = S.rowsKey === nextKey;
   S.mode = mode;
   S.rows = rows;
   S.rowIndex = new Map(rows.map((r, i) => [r.id, i]));
-  S.rowsKey = `${routeKey(S.route)}|${S.q}`;
+  S.rowsKey = nextKey;
   if (S.cursor && !S.rowIndex.has(S.cursor)) {
     S.cursor = sameList ? survivorNear(prevRows, S.cursor) : null;
     S.anchor = S.cursor;
   }
-  for (const el of [E.list, E.colhead]) {
-    el.classList.toggle('flat', mode === 'flat');
-    el.classList.toggle('nospark', noSpark());
-  }
-  E.colhead.innerHTML = colheadHTML(mode);
+  const layout = computeLayout(tableKind(S.route, mode));
+  applyGridTemplate(layout);
+  for (const el of [E.list, E.colhead]) el.classList.toggle('flat', mode === 'flat');
+  if (!keepHead) E.colhead.innerHTML = colheadHTML(layout, effectiveSort());
   if (!rows.length) {
     E.list.innerHTML = `<div class="empty">${S.q ? 'Nothing matches this filter.' : emptyText()}</div>`;
     return;
   }
-  E.list.innerHTML = rows.map((r, i) => rowHTML(r, i, mode)).join('');
+  E.list.innerHTML = rows.map((r, i) => rowHTML(r, i, mode, layout)).join('');
 }
 
 // When the cursor's row leaves the list (archived, deleted, moved away), the cursor stays in
@@ -406,4 +382,17 @@ export function toggleFolder(id, open) {
   lsSet('expanded', [...S.expanded]);
   renderList();
   syncRowClasses();
+}
+
+export function setFolderMode(want) {
+  const next = want === 'flat' ? 'flat' : 'tree';
+  const clearFilter = next === 'tree' && S.q;
+  S.folderMode = next;
+  lsSet('folderMode', next);
+  if (clearFilter) {
+    S.q = '';
+    S.pq = parseQuery('');
+    E.filter.value = '';
+  }
+  if (S.route.kind === 'folder') render();
 }
